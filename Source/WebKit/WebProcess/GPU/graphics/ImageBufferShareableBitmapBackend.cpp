@@ -141,6 +141,12 @@ void ImageBufferShareableBitmapBackend::adoptGraphicsContext(std::unique_ptr<Gra
     // However, ShareableBitmap does not have a notion of scale, so we must apply the device
     // scale factor to the context ourselves.
     m_context->applyDeviceScaleFactor(resolutionScale());
+#if OS(WINDOWS) && USE(SKIA)
+    // A canvas drawn here is transparent unless the page fills it: no subpixel (ClearType) text, which would show
+    // coloured fringes (FontCascade::drawGlyphs; this context's purpose is ShareableBitmap's, not the canvas's).
+    if (purpose() == RenderingPurpose::Canvas)
+        m_context->setShouldSmoothFonts(false);
+#endif
 }
 
 GraphicsContext& ImageBufferShareableBitmapBackend::context()
