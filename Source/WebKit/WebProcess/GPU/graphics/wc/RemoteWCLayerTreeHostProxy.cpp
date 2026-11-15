@@ -79,6 +79,10 @@ void RemoteWCLayerTreeHostProxy::gpuProcessConnectionDidClose(GPUProcessConnecti
 {
     ASSERT_UNUSED(previousConnection, m_connection.get() == &previousConnection.connection());
     m_connection = nullptr;
+#if OS(WINDOWS)
+    if (m_gpuProcessDidCloseHandler)
+        m_gpuProcessDidCloseHandler(previousConnection.identifier());
+#endif
 }
 
 void RemoteWCLayerTreeHostProxy::update(WCUpdateInfo&& updateInfo, CompletionHandler<void(std::optional<WebKit::UpdateInfo>)>&& completionHandler)

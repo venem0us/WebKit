@@ -78,17 +78,17 @@ void RemoteImageBuffer::getEffectiveRenderingModeForTesting(CompletionHandler<vo
 void RemoteImageBuffer::getBackendHandle(CompletionHandler<void(std::optional<ImageBufferBackendHandle>&&)>&& completionHandler)
 {
     assertIsCurrent(workQueue());
-    auto* sharing = m_imageBuffer->toBackendSharing();
+    // Not every backend's sharing makes handles (Windows' GPU textures are shared within this process).
+    auto* sharing = dynamicDowncast<ImageBufferBackendHandleSharing>(m_imageBuffer->toBackendSharing());
     if (!sharing) {
         completionHandler(std::nullopt);
         return;
     }
-    auto& handleSharing = downcast<ImageBufferBackendHandleSharing>(*sharing);
-    auto handle = handleSharing.createBackendHandle();
+    auto handle = sharing->createBackendHandle();
     if (handle) {
         // Once a send right leaves the GPU process, external holders may still display the surface
         // after this buffer is released, so it must not be marked volatile or recycled into a pool.
-        handleSharing.detachFromSurfacePool();
+        sharing->detachFromSurfacePool();
     }
     completionHandler(WTF::move(handle));
 }
