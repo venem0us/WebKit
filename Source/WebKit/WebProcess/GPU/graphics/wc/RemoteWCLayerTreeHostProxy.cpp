@@ -90,6 +90,15 @@ void RemoteWCLayerTreeHostProxy::update(WCUpdateInfo&& updateInfo, CompletionHan
     ensureConnection()->sendWithAsyncReply(Messages::RemoteWCLayerTreeHost::Update(updateInfo), WTF::move(completionHandler), wcLayerTreeHostIdentifier());
 }
 
+#if OS(WINDOWS)
+void RemoteWCLayerTreeHostProxy::setFrozen(bool frozen)
+{
+    // No connection yet: nothing has been presented, so there is nothing to hold back.
+    if (RefPtr connection = m_connection)
+        connection->send(Messages::RemoteWCLayerTreeHost::SetFrozen(frozen), wcLayerTreeHostIdentifier());
+}
+#endif
+
 #if ENABLE(VIDEO) && OS(WINDOWS)
 namespace {
 
