@@ -1246,7 +1246,14 @@ void VM::updateStackLimits()
         // In contrast, we do not need to worry about VM::m_stackLimit because that limit is
         // used exclusively by C++ code, and the C++ compiler will automatically commit the
         // needed stack pages.
-        preCommitStackMemory(thread, newSoftStackLimit);
+        //
+        // Glass: only while the VM is entered. With no entry point the limit is the end of the whole stack, and
+        // this ran every time the JS lock was released: it committed all 8 MB of every thread that had ever run
+        // JavaScript, although scripts get at most Options::maxPerThreadStackUsage() (5 MB) below their entry
+        // point, and LLInt and JIT code only run between an entry and its exit. Entering sets the limit again
+        // (JSLock::didAcquireLock), and that commits what the script may use.
+        if (m_stackPointerAtVMEntry)
+            preCommitStackMemory(thread, newSoftStackLimit);
 #endif
     }
 }
