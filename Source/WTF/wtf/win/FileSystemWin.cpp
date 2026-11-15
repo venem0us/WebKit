@@ -47,6 +47,25 @@
 
 namespace WTF::FileSystemImpl {
 
+#if USE(GLIB)
+UTF8CString currentExecutablePath()
+{
+    WCHAR buffer[32768];
+    auto length = GetModuleFileNameW(nullptr, buffer, std::size(buffer));
+    if (!length || length >= std::size(buffer))
+        return { };
+    return makeUTF8CString(String(buffer, length));
+}
+
+UTF8CString currentExecutableName()
+{
+    auto path = currentExecutablePath();
+    if (path.isNull())
+        return { };
+    return makeUTF8CString(pathFileName(String::fromUTF8(path.span())));
+}
+#endif
+
 static const ULONGLONG kSecondsFromFileTimeToTimet = 11644473600;
 
 static bool getFindData(const String& path, WIN32_FIND_DATAW& findData)
