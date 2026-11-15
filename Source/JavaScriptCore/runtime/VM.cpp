@@ -1159,6 +1159,8 @@ size_t VM::updateSoftReservedZoneSize(size_t softReservedZoneSize)
 }
 
 #if OS(WINDOWS)
+#include <windows.h>
+
 // On Windows the reserved stack space consists of committed memory, a guard page, and uncommitted memory,
 // where the guard page is a barrier between committed and uncommitted memory.
 // When data from the guard page is read or written, the guard page is moved, and memory is committed.
@@ -1182,6 +1184,13 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
     char* start = reinterpret_cast<char*>(&stackLimit);
     if (lowestPreCommittedAddress && lowestPreCommittedAddress < start)
         start = lowestPreCommittedAddress;
+
+    // Glass: the system's own record of how far down this thread's stack is committed. C++ code can have committed
+    // further down than any earlier call here; touching those pages again would put them back in memory after
+    // they were given back (below).
+    char* committedEnd = static_cast<char*>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackLimit);
+    if (committedEnd <= start)
+        start = committedEnd - 1;
     if (start <= stackLimit)
         return;
 
@@ -1191,6 +1200,15 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
         *p = ch;
     }
     thread.setLowestPreCommittedStackAddress(const_cast<char*>(p + pageSize));
+
+    // Glass: touching the pages also put them in memory: the whole stack (8 MB) of every thread that runs
+    // JavaScript, though scripts rarely go a fraction as deep. Give back the memory of the pages committed just now
+    // (they stay committed, and read as zero when first used), keeping well clear of the frames in use.
+    const uintptr_t margin = 256 * 1024;
+    uintptr_t begin = (reinterpret_cast<uintptr_t>(stackLimit) + 2 * pageSize) & ~static_cast<uintptr_t>(pageSize - 1);
+    uintptr_t end = std::min(reinterpret_cast<uintptr_t>(committedEnd), reinterpret_cast<uintptr_t>(&stackLimit) - margin) & ~static_cast<uintptr_t>(pageSize - 1);
+    if (end > begin)
+        DiscardVirtualMemory(reinterpret_cast<void*>(begin), end - begin);
 }
 #endif
 
