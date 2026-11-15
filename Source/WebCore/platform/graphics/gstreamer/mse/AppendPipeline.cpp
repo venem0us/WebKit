@@ -258,7 +258,7 @@ void AppendPipeline::configureOptionalDemuxerFromAnyThread()
 
 AppendPipeline::AppendPipeline(SourceBufferPrivateGStreamer& sourceBufferPrivate)
     : m_sourceBufferPrivate(sourceBufferPrivate)
-    , m_wasBusAlreadyNotifiedOfAvailableSamples(false)
+    , m_wasBusAlreadyNotifiedOfAvailableSamples()
 {
     ASSERT(isMainThread());
     std::call_once(s_staticInitializationFlag, AppendPipeline::staticInitialization);

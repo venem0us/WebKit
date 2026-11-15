@@ -34,7 +34,7 @@
 #include <wtf/ExperimentalFeatureNames.h>
 #include <wtf/NeverDestroyed.h>
 
-#if USE(GLIB)
+#if USE(GLIB) && !OS(WINDOWS)
 #include "ConfigFile.h"
 
 // webkit.conf can change the default values.
