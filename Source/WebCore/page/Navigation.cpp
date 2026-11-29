@@ -28,6 +28,7 @@
 #include "Navigation.h"
 
 #include "AbortController.h"
+#include "BackForwardController.h"
 #include "CallbackResult.h"
 #include "CommonVM.h"
 #include "DOMFormData.h"
@@ -273,8 +274,25 @@ void Navigation::initializeForNewWindow(std::optional<NavigationNavigationType> 
         }
     }
 
-    m_entries.append(NavigationHistoryEntry::create(*this, *currentItem));
-    m_currentEntryIndex = m_entries.size() - 1;
+    // With no entries to carry over (a new web process, or a previous document of another origin), take the main
+    // frame's from the back/forward list.
+    if (m_entries.isEmpty() && frame()->isMainFrame()) {
+        CheckedRef backForwardController = page->backForward();
+        auto items = filterHistoryItemsForNavigationAPI(backForwardController->allItems(frame()->frameID()), *currentItem);
+        for (auto& item : items) {
+            // A child frame's navigation adds a list item that keeps the main frame's item sequence number.
+            if (!m_entries.isEmpty() && m_entries.last()->associatedHistoryItem().itemSequenceNumber() == item->itemSequenceNumber()) {
+                if (item.ptr() != currentItem.get())
+                    continue;
+                m_entries.removeLast();
+            }
+            m_entries.append(NavigationHistoryEntry::create(*this, item.copyRef()));
+        }
+        m_currentEntryIndex = getEntryIndexOfHistoryItem(m_entries, *currentItem);
+    } else {
+        m_entries.append(NavigationHistoryEntry::create(*this, *currentItem));
+        m_currentEntryIndex = m_entries.size() - 1;
+    }
 
     setActivation(protect(frame()->loader().history().previousItem()).get(), navigationType);
 }

@@ -978,11 +978,21 @@ static RefPtr<WebFrameProxy> frameOnPage(FrameIdentifier frameID, WebPageProxy& 
 void WebBackForwardList::backForwardAllItems(IPC::Connection& connection, FrameIdentifier frameID, CompletionHandler<void(Vector<Ref<FrameState>>&&)>&& completionHandler)
 {
     RefPtr page = m_page.get();
-    if (!page || !frameOnPage(frameID, *page))
+    if (!page)
         return completionHandler({ });
 
-    auto frameItems = WTF::compactMap(entries(), [frameID](const auto& item) -> RefPtr<WebBackForwardListFrameItem> {
-        return item->mainFrameItem().childItemForFrameID(frameID);
+    RefPtr frame = frameOnPage(frameID, *page);
+    if (!frame)
+        return completionHandler({ });
+
+    bool isMainFrame = frame->isMainFrame();
+    auto frameItems = WTF::compactMap(entries(), [frameID, isMainFrame](const auto& item) -> RefPtr<WebBackForwardListFrameItem> {
+        if (RefPtr frameItem = item->mainFrameItem().childItemForFrameID(frameID))
+            return frameItem;
+        // Entries can lack the main frame's current ID (after session restore or a process swap).
+        if (isMainFrame)
+            return &item->mainFrameItem();
+        return nullptr;
     });
 
     Ref process = WebProcessProxy::fromConnection(connection);
