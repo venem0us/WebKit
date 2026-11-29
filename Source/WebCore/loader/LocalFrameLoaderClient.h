@@ -237,6 +237,7 @@ public:
     virtual void shouldGoToHistoryItemAsync(HistoryItem&, CompletionHandler<void(ShouldGoToHistoryItem)>&&) const = 0;
     virtual void dispatchGoToBackForwardItemAtIndex(int steps) = 0;
     virtual void dispatchEnqueueHistoryTraversalToItem(BackForwardFrameItemIdentifier, CompletionHandler<void(bool)>&&) = 0;
+    virtual void dispatchDidCancelSameDocumentTraversal(const HistoryItem&, const HistoryItem&) { }
 
     virtual bool shouldFallBack(const ResourceError&) const = 0;
 
