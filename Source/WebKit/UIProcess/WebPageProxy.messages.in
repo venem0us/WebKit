@@ -245,6 +245,7 @@ messages -> WebPageProxy {
     GoToBackForwardItemAtIndex(int32_t steps)
     EnqueueHistoryTraversalDelta(int32_t delta)
     EnqueueHistoryTraversalToItem(WebCore::BackForwardFrameItemIdentifier frameItemID) -> (bool didTakeTraversal)
+    DidCancelSameDocumentTraversal(WebCore::BackForwardItemIdentifier cancelledItemID, WebCore::BackForwardItemIdentifier currentItemID)
 
     # Undo/Redo messages
     RegisterEditCommandForUndo(WebKit::WebUndoStepID commandID, String label) AllowedWhenWaitingForSyncReply
