@@ -1401,7 +1401,7 @@ final class WebBackForwardList {
         connection: IPC.Connection,
         frameID: WebCore.FrameIdentifier
     ) -> WebKit.VectorRefFrameState {
-        guard let webPageProxy = page.get(), frameOnPage(frameID) != nil else {
+        guard let webPageProxy = page.get(), let frame = frameOnPage(frameID) else {
             return WebKit.VectorRefFrameState(array: [])
         }
 
@@ -1410,6 +1410,9 @@ final class WebBackForwardList {
         for item in entries {
             if let frameItem = item.mainFrameItem().childItemForFrameID(frameID) {
                 frameStates.append(frameItem.copyFrameStateWithChildrenForProcess(webPageProxy, process.ptr()).ptr())
+            } else if frame.isMainFrame() {
+                // Entries can lack the main frame's current ID (after session restore or a process swap).
+                frameStates.append(item.mainFrameItem().copyFrameStateWithChildrenForProcess(webPageProxy, process.ptr()).ptr())
             }
         }
         return WebKit.VectorRefFrameState(array: frameStates)
