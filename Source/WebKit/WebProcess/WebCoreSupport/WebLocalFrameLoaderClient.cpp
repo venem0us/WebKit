@@ -70,6 +70,7 @@
 #include <JavaScriptCore/APICast.h>
 #include <JavaScriptCore/JSObject.h>
 #include <WebCore/BackForwardCache.h>
+#include <WebCore/BackForwardController.h>
 #include <WebCore/CachedFrame.h>
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/Chrome.h>
@@ -97,6 +98,7 @@
 #include <WebCore/NavigationAction.h>
 #include <WebCore/NodeDocument.h>
 #include <WebCore/NotImplemented.h>
+#include <WebCore/Page.h>
 #include <WebCore/PluginData.h>
 #include <WebCore/PluginDocument.h>
 #include <WebCore/PolicyChecker.h>
@@ -1529,6 +1531,21 @@ void WebLocalFrameLoaderClient::dispatchGoToBackForwardItemAtIndex(int steps)
         return;
 
     webPage->send(Messages::WebPageProxy::GoToBackForwardItemAtIndex(steps));
+}
+
+void WebLocalFrameLoaderClient::dispatchDidCancelSameDocumentTraversal(const WebCore::HistoryItem& cancelledItem, const WebCore::HistoryItem& currentItem)
+{
+    RefPtr webPage = m_frame->page();
+    if (!webPage)
+        return;
+
+    // The UI process moves its current item back, which changes the cached back and forward counts.
+    if (RefPtr page = webPage->corePage()) {
+        if (RefPtr backForwardListProxy = dynamicDowncast<WebBackForwardListProxy>(page->backForward().client()))
+            backForwardListProxy->invalidateCachedListCounts();
+    }
+
+    webPage->send(Messages::WebPageProxy::DidCancelSameDocumentTraversal(cancelledItem.itemID(), currentItem.itemID()));
 }
 
 void WebLocalFrameLoaderClient::dispatchEnqueueHistoryTraversalDelta(int delta)

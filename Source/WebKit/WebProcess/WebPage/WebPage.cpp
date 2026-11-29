@@ -3155,7 +3155,7 @@ void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, Co
         auto redirectedRequestScope = makeScopeExit([targetLocalFrame] {
             targetLocalFrame->loader().setRedirectedRequestForContinuingHistoryLoad(std::nullopt);
         });
-        protect(corePage())->goToItem(*targetLocalFrame, item, parameters.backForwardType, parameters.shouldTreatAsContinuingLoad, parameters.shouldRestoreFromBackForwardCache, [weakTargetLocalFrame = WeakPtr { *targetLocalFrame }, item, navigationID = parameters.navigationID, completionHandler = WTF::move(completionHandler)] mutable {
+        protect(corePage())->goToItem(*targetLocalFrame, item, parameters.backForwardType, parameters.shouldTreatAsContinuingLoad, parameters.shouldRestoreFromBackForwardCache, [weakThis = WeakPtr { *this }, weakTargetLocalFrame = WeakPtr { *targetLocalFrame }, item, navigationID = parameters.navigationID, completionHandler = WTF::move(completionHandler)] mutable {
             RefPtr targetLocalFrame = weakTargetLocalFrame;
             if (!targetLocalFrame) {
                 completionHandler(FrameTraversalResult::NotTaken);
@@ -3165,7 +3165,16 @@ void WebPage::goToBackForwardItem(GoToBackForwardItemParameters&& parameters, Co
                 completionHandler(FrameTraversalResult::StartedLoad);
                 return;
             }
-            completionHandler(didApplyTraversal(*targetLocalFrame, item) ? FrameTraversalResult::Taken : FrameTraversalResult::NotTaken);
+            if (didApplyTraversal(*targetLocalFrame, item)) {
+                completionHandler(FrameTraversalResult::Taken);
+                return;
+            }
+            // A later navigation must not take over the ID of a traversal that is not going to happen.
+            // A traversal that was only put off while loading is deferred keeps it.
+            RefPtr page = targetLocalFrame->page();
+            if (RefPtr protectedThis = weakThis.get(); protectedThis && protectedThis->m_pendingNavigationID == navigationID && page && !page->defersLoading())
+                protectedThis->m_pendingNavigationID = std::nullopt;
+            completionHandler(FrameTraversalResult::NotTaken);
         });
     } else {
         WEBPAGE_RELEASE_LOG_ERROR(ProcessSwapping, "goToBackForwardItem: No target local frame found for navigationID=%" PRIu64 ", backForwardItemID=%s — navigation silently dropped", parameters.navigationID.object().toUInt64(), makeUTF8CString(parameters.frameState->itemID->toString()));

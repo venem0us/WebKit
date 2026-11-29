@@ -4978,7 +4978,18 @@ void FrameLoader::loadSameDocumentItem(HistoryItem& item)
 
 void FrameLoader::clearDeferredTraversal()
 {
-    m_deferredTraversalItem = nullptr;
+    if (RefPtr item = std::exchange(m_deferredTraversalItem, nullptr))
+        didCancelSameDocumentTraversal(*item);
+}
+
+// The traversal to this item was started, which may have moved the back/forward list to it, but it will not be applied.
+void FrameLoader::didCancelSameDocumentTraversal(const HistoryItem& item)
+{
+    if (!m_frame->isMainFrame())
+        return;
+
+    if (RefPtr currentItem = history().currentItem())
+        m_client->dispatchDidCancelSameDocumentTraversal(item, *currentItem);
 }
 
 void FrameLoader::resumeDeferredTraversal()
@@ -5155,8 +5166,10 @@ void FrameLoader::loadItem(HistoryItem& item, HistoryItem* fromItem, FrameLoadTy
             if (RefPtr window = frame().document()->window()) {
                 if (RefPtr navigation = window->navigation(); navigation->frame()) {
                     auto dispatchResult = navigation->dispatchTraversalNavigateEvent(item);
-                    if (dispatchResult.isAborted())
+                    if (dispatchResult.isAborted()) {
+                        didCancelSameDocumentTraversal(item);
                         return;
+                    }
                     if (dispatchResult.isDeferredCommit()) {
                         // A precommit handler is still pending, so the traverse history step must
                         // not be applied yet. Navigation resumes it once the precommit handler

@@ -3306,6 +3306,36 @@ void WebPageProxy::restoreBackForwardListCurrentItemAfterCanceledTraversal(API::
 #endif
 }
 
+// A page can cancel a same-document traversal, from its navigate event or by rejecting a precommit handler,
+// after the back/forward list and the page load state have already moved to the target.
+void WebPageProxy::didCancelSameDocumentTraversal(BackForwardItemIdentifier cancelledItemID, BackForwardItemIdentifier currentItemID)
+{
+    WEBPAGEPROXY_RELEASE_LOG(Loading, "didCancelSameDocumentTraversal:");
+
+    Ref pageLoadState = internals().pageLoadState;
+    auto transaction = pageLoadState->transaction();
+
+    // Leave the pending request of any other navigation alone: it may be the one that cancelled this traversal.
+    if (auto navigationID = pageLoadState->pendingAPIRequest().navigationID) {
+        RefPtr navigation = m_navigationState->navigation(*navigationID);
+        if (RefPtr targetItem = navigation ? navigation->targetItem() : nullptr; targetItem && targetItem->identifier() == cancelledItemID)
+            pageLoadState->clearPendingAPIRequest(transaction);
+    }
+
+    // The list has since moved elsewhere if another navigation took over.
+    RefPtr listItem = backForwardList().currentItem();
+    if (!listItem || listItem->identifier() != cancelledItemID)
+        return;
+
+    if (RefPtr currentItem = backForwardList().itemForID(currentItemID)) {
+#if ENABLE(BACK_FORWARD_LIST_SWIFT)
+        backForwardList().goToItem(currentItem.get());
+#else
+        backForwardList().goToItem(*currentItem);
+#endif
+    }
+}
+
 Ref<WebProcessProxy> WebPageProxy::processForTheFrameItem(WebBackForwardListFrameItem& frameItem) const
 {
     if (RefPtr process = frameProcessForNonCachedBackForwardNavigation(frameItem))
