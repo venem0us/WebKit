@@ -246,3 +246,10 @@ if (USE_LIBWEBRTC)
     )
 endif ()
 
+# Glass: Web Audio. GPUConnectionToWebProcess creates this manager whenever WEB_AUDIO is on, as in SourcesGTK.txt.
+if (ENABLE_WEB_AUDIO)
+    list(APPEND WebKit_SOURCES
+        GPUProcess/media/RemoteAudioDestinationManager.cpp
+    )
+endif ()
+
