@@ -99,6 +99,8 @@ list(APPEND WebCore_SOURCES
     platform/text/Hyphenation.cpp
     platform/text/LocaleICU.cpp
 
+    platform/audio/win/AudioBusWin.cpp
+
     platform/win/BString.cpp
     platform/win/BitmapInfo.cpp
     platform/win/ClipboardUtilitiesWin.cpp
@@ -179,6 +181,11 @@ set(iconFiles
 )
 
 file(COPY ${iconFiles} DESTINATION ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/icons)
+
+if (ENABLE_WEB_AUDIO)
+    # The HRTF panner's impulse responses, read by AudioBusWin.cpp (one file holds every elevation and azimuth).
+    configure_file(platform/audio/resources/Composite.wav ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/audio/Composite.wav COPYONLY)
+endif ()
 
 configure_file(page/QuirkTable.json ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/WebKit.resources/quirks/QuirkTable.json COPYONLY)
 
