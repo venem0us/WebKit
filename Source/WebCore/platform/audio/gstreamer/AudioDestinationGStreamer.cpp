@@ -28,6 +28,10 @@
 #include "GStreamerCommon.h"
 #include "GStreamerQuirks.h"
 #include "WebKitWebAudioSourceGStreamer.h"
+
+#if OS(WINDOWS)
+#include "win/AudioHardwareWin.h"
+#endif
 #include <gst/audio/gstaudiobasesink.h>
 #include <gst/gst.h>
 #include <wtf/PrintStream.h>
@@ -121,6 +125,12 @@ Ref<AudioDestination> AudioDestination::create(const CreationOptions& options)
 
 float AudioDestination::hardwareSampleRate()
 {
+#if OS(WINDOWS)
+    // Run contexts at the rate Windows mixes the output at (48 kHz on most PCs), as other browsers do, so the sink
+    // needn't resample.
+    if (auto rate = defaultOutputDeviceSampleRate())
+        return *rate;
+#endif
     return 44100;
 }
 
