@@ -78,16 +78,7 @@ namespace WebCore {
 
 #define AUDIOCONTEXT_RELEASE_LOG(fmt, ...) RELEASE_LOG(Media, "%p - AudioContext::" fmt, this, ##__VA_ARGS__)
 
-#if OS(WINDOWS)
-// Don't allow more than this number of simultaneous AudioContexts talking to hardware.
-constexpr unsigned maxHardwareContexts = 4;
-#endif
-
 WTF_MAKE_TZONE_ALLOCATED_IMPL(AudioContext);
-
-#if OS(WINDOWS)
-static unsigned hardwareContextCount;
-#endif
 
 NODELETE static std::optional<float>& defaultSampleRateForTesting()
 {
@@ -113,10 +104,6 @@ void AudioContext::setDefaultSampleRateForTesting(std::optional<float> sampleRat
 ExceptionOr<Ref<AudioContext>> AudioContext::create(Document& document, AudioContextOptions&& contextOptions)
 {
     ASSERT(isMainThread());
-#if OS(WINDOWS)
-    if (hardwareContextCount >= maxHardwareContexts)
-        return Exception { ExceptionCode::QuotaExceededError, "Reached maximum number of hardware contexts on this platform"_s };
-#endif
     
     if (!document.isFullyActive())
         return Exception { ExceptionCode::InvalidStateError, "Document is not fully active"_s };
@@ -191,11 +178,6 @@ void AudioContext::uninitialize()
         return;
 
     BaseAudioContext::uninitialize();
-
-#if OS(WINDOWS)
-    ASSERT(hardwareContextCount);
-    --hardwareContextCount;
-#endif
 
     setState(State::Closed);
 }
@@ -697,9 +679,6 @@ void AudioContext::lazyInitialize()
             // NOTE: for now default AudioContext does not need an explicit startRendering() call from JavaScript.
             // We may want to consider requiring it for symmetry with OfflineAudioContext.
             startRendering();
-#if OS(WINDOWS)
-            ++hardwareContextCount;
-#endif
         }
     }
 }
