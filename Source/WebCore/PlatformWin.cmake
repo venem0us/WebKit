@@ -100,6 +100,7 @@ list(APPEND WebCore_SOURCES
     platform/text/LocaleICU.cpp
 
     platform/audio/win/AudioBusWin.cpp
+    platform/audio/win/AudioHardwareWin.cpp
 
     platform/win/BString.cpp
     platform/win/BitmapInfo.cpp
