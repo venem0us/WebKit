@@ -237,12 +237,17 @@ endif ()
 # Glass M0: network-process side of WebRTC, as in SourcesGTK.txt.
 if (USE_LIBWEBRTC)
     list(APPEND WebKit_SOURCES
-        NetworkProcess/glib/NetworkMDNSRegisterGLib.cpp
-
         NetworkProcess/webrtc/LibWebRTCSocketClient.cpp
         NetworkProcess/webrtc/NetworkRTCMonitor.cpp
         NetworkProcess/webrtc/NetworkRTCProvider.cpp
         NetworkProcess/webrtc/NetworkRTCSharedMonitor.cpp
+    )
+endif ()
+
+# Glass: WebRTC's .local host-candidate names, answered by the network process (no Avahi on Windows).
+if (ENABLE_WEB_RTC)
+    list(APPEND WebKit_SOURCES
+        NetworkProcess/win/NetworkMDNSRegisterWin.cpp
     )
 endif ()
 

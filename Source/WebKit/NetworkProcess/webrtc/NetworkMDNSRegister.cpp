@@ -51,14 +51,12 @@ NetworkMDNSRegister::PendingRegistrationRequest::PendingRegistrationRequest(Ref<
 {
 }
 
-#if !USE(GLIB)
+#if !ENABLE_MDNS_AVAHI && !OS(WINDOWS)
 NetworkMDNSRegister::NetworkMDNSRegister(NetworkConnectionToWebProcess& connection)
     : m_connection(connection)
 {
 }
-#endif
 
-#if !USE(GLIB)
 NetworkMDNSRegister::~NetworkMDNSRegister() = default;
 #endif
 
@@ -72,10 +70,12 @@ void NetworkMDNSRegister::deref() const
     m_connection->deref();
 }
 
+#if !OS(WINDOWS)
 String NetworkMDNSRegister::registeredAddress(const String& name) const
 {
     return m_registeredNames.get(name);
 }
+#endif
 
 #if ENABLE_MDNS
 NODELETE static HashMap<NetworkMDNSRegister::PendingRegistrationRequestIdentifier, std::unique_ptr<NetworkMDNSRegister::PendingRegistrationRequest>>& pendingRegistrationRequestMap()
@@ -183,7 +183,7 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
     }
 }
 
-#else // ENABLE_MDNS
+#elif !OS(WINDOWS) // ENABLE_MDNS
 
 void NetworkMDNSRegister::unregisterMDNSNames(WebCore::ScriptExecutionContextIdentifier documentIdentifier)
 {
@@ -191,7 +191,7 @@ void NetworkMDNSRegister::unregisterMDNSNames(WebCore::ScriptExecutionContextIde
         m_registeredNames.remove(name);
 }
 
-#if !USE(GLIB)
+#if !ENABLE_MDNS_AVAHI
 void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdentifier documentIdentifier, const String& ipAddress, CompletionHandler<void(const String&, std::optional<WebCore::MDNSRegisterError>)>&& completionHandler)
 {
     auto name = makeString(WTF::UUID::createVersion4(), ".local"_s);
@@ -199,7 +199,7 @@ void NetworkMDNSRegister::registerMDNSName(WebCore::ScriptExecutionContextIdenti
     MDNS_RELEASE_LOG("registerMDNSName not implemented");
     completionHandler(name, WebCore::MDNSRegisterError::NotImplemented);
 }
-#endif // !USE(GLIB)
+#endif // !ENABLE_MDNS_AVAHI
 #endif // ENABLE_MDNS
 
 PAL::SessionID NetworkMDNSRegister::sessionID() const

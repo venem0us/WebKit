@@ -48,7 +48,15 @@
 #include <dns_sd.h>
 #endif
 
-#if USE(GLIB)
+// Windows builds with GLib for GStreamer, but has no Avahi; NetworkMDNSRegisterWin.cpp answers
+// for its names itself.
+#if USE(GLIB) && !OS(WINDOWS)
+#define ENABLE_MDNS_AVAHI 1
+#else
+#define ENABLE_MDNS_AVAHI 0
+#endif
+
+#if ENABLE_MDNS_AVAHI
 #include <gio/gio.h>
 #include <wtf/glib/GRefPtr.h>
 #endif
@@ -100,7 +108,7 @@ public:
         String address;
         PAL::SessionID sessionID;
         CompletionHandler<void(const String &, std::optional<WebCore::MDNSRegisterError>)> completionHandler;
-#if USE(GLIB)
+#if ENABLE_MDNS_AVAHI
         GRefPtr<GCancellable> cancellable;
 #endif
     };
@@ -120,7 +128,7 @@ private:
     struct DNSServiceDeallocator;
     HashMap<WebCore::ScriptExecutionContextIdentifier, std::unique_ptr<_DNSServiceRef_t, DNSServiceDeallocator>> m_services;
 #endif
-#if USE(GLIB)
+#if ENABLE_MDNS_AVAHI
     GRefPtr<GCancellable> m_cancellable;
     GRefPtr<GDBusProxy> m_dbusProxy;
 #endif
