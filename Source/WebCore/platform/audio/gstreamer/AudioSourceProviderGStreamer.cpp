@@ -237,6 +237,31 @@ void AudioSourceProviderGStreamer::configureAudioBin(GstElement* audioBin, GstEl
     gst_element_link_pads_full(volumeElement, "src", audioConvert2, "sink", GST_PAD_LINK_CHECK_NOTHING);
     gst_element_link_pads_full(audioConvert2, "src", audioResample2, "sink", GST_PAD_LINK_CHECK_NOTHING);
     gst_element_link_pads_full(audioResample2, "src", audioSink, "sink", GST_PAD_LINK_CHECK_NOTHING);
+
+    // Some intermediate bins are eating up the EOS message posted to the bus of the inner bin that holds the
+    // appsinks, so while a client is connected (the deinterleave branch exists), post EOS on the main pipeline
+    // ourselves, so the player private can properly handle it. Do it when EOS reaches the clock-synchronized audio
+    // sink: the appsinks don't sync, so they get EOS as soon as the queues in front of them are filled, which ended
+    // the media element up to a second early (at once for sounds of a second or less).
+    GRefPtr audioSinkPad = adoptGRef(gst_element_get_static_pad(audioSink, "sink"));
+    gst_pad_add_probe(audioSinkPad.get(), GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, [](GstPad* pad, GstPadProbeInfo* info, gpointer) -> GstPadProbeReturn {
+        if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) != GST_EVENT_EOS)
+            return GST_PAD_PROBE_OK;
+        GRefPtr audioSink = adoptGRef(gst_pad_get_parent_element(pad));
+        if (!audioSink)
+            return GST_PAD_PROBE_OK;
+        GstElement* bin = GST_ELEMENT_PARENT(audioSink.get());
+        GRefPtr<GstElement> deinterleave;
+        if (bin && GST_IS_BIN(bin))
+            deinterleave = adoptGRef(gst_bin_get_by_name(GST_BIN_CAST(bin), "deinterleave"));
+        if (!deinterleave)
+            return GST_PAD_PROBE_OK;
+        GstElement* pipeline;
+        for (pipeline = audioSink.get(); pipeline && GST_ELEMENT_PARENT(pipeline); pipeline = GST_ELEMENT_PARENT(pipeline)) { }
+        if (pipeline && pipeline->bus)
+            gst_bus_post(pipeline->bus, gst_message_new_eos(GST_OBJECT(audioSink.get())));
+        return GST_PAD_PROBE_OK;
+    }, nullptr, nullptr);
 }
 
 void AudioSourceProviderGStreamer::provideInput(AudioBus& bus, size_t framesToProcess)
@@ -456,15 +481,9 @@ void AudioSourceProviderGStreamer::handleNewDeinterleavePad(GstPad* pad)
     // should process buffers as fast as possible.
     g_object_set(sink, "async", FALSE, "sync", FALSE, nullptr);
 
-    // Some intermediate bins are eating up the EOS message posted to the bus of the inner bin that
-    // holds the appsink. Make sure that the main pipeline gets notified about it, so the player
-    // private can properly handle EOS.
-    g_signal_connect_swapped(GST_APP_SINK(sink), "eos", G_CALLBACK(+[](GstElement*, GstElement* appsink) {
-        GstElement* pipeline;
-        for (pipeline = appsink; pipeline && GST_ELEMENT_PARENT(pipeline); pipeline = GST_ELEMENT_PARENT(pipeline)) { }
-        if (pipeline && pipeline->bus)
-            gst_bus_post(pipeline->bus, gst_message_new_eos(GST_OBJECT(appsink)));
-    }), sink);
+    // The EOS that ends the media element is posted from the audio sink branch (see configureAudioBin()), not
+    // from here: this sink doesn't sync, so it gets EOS as soon as the queues in front of it are filled, up to a
+    // queue's worth (1 s) before the audio has played.
 
     GRefPtr caps = adoptGRef(gst_caps_new_simple("audio/x-raw",
         "channels", G_TYPE_INT, 1, "format", G_TYPE_STRING, GST_AUDIO_NE(F32), "layout", G_TYPE_STRING, "interleaved", nullptr));
