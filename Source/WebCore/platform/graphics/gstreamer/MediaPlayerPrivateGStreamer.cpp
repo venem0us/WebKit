@@ -1724,7 +1724,18 @@ GstClockTime MediaPlayerPrivateGStreamer::gstreamerPositionFromSinks() const
     // Asking directly to the sinks and choosing the highest value is faster than asking to the pipeline.
     GST_TRACE_OBJECT(pipeline(), "Querying position to audio sink (if any).");
     GRefPtr<GstQuery> query = adoptGRef(gst_query_new_position(GST_FORMAT_TIME));
-    if (m_audioSink && gst_element_query(m_audioSink.get(), query.get())) {
+    GstElement* audioSink = m_audioSink.get();
+#if ENABLE(WEB_AUDIO)
+    // With Web Audio the audio sink is a bin that also holds the appsinks feeding a MediaElementAudioSourceNode. A bin
+    // answers with the furthest position of its sinks, and the appsinks don't sync: they are a queue's worth (up to a
+    // second) ahead, and at the end at once for a short sound that was prerolled, which then ended as soon as it
+    // started. Ask the sink that plays to the speakers.
+    if (m_audioSourceProvider && audioSink && audioSink == m_audioSourceProvider->audioSinkBin()) {
+        if (auto* platformAudioSink = m_audioSourceProvider->platformAudioSink())
+            audioSink = platformAudioSink;
+    }
+#endif
+    if (audioSink && gst_element_query(audioSink, query.get())) {
         gint64 audioPosition = GST_CLOCK_TIME_NONE;
         gst_query_parse_position(query.get(), 0, &audioPosition);
         if (GST_CLOCK_TIME_IS_VALID(audioPosition))
