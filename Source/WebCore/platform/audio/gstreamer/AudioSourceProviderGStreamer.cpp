@@ -214,6 +214,7 @@ AudioSourceProviderGStreamer::~AudioSourceProviderGStreamer()
 void AudioSourceProviderGStreamer::configureAudioBin(GstElement* audioBin, GstElement* audioSink)
 {
     m_audioSinkBin = audioBin;
+    m_platformAudioSink = audioSink;
 
     GstElement* audioTee = gst_element_factory_make("tee", "audioTee");
     GstElement* audioQueue = gst_element_factory_make("queue", nullptr);
