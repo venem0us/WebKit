@@ -57,6 +57,9 @@ public:
 #endif
 
     void configureAudioBin(GstElement* audioBin, GstElement* audioSink);
+    // The bin given to configureAudioBin(), and the platform sink inside it that plays to the speakers.
+    GstElement* audioSinkBin() const { return m_audioSinkBin.get(); }
+    GstElement* platformAudioSink() const { return m_platformAudioSink.get(); }
 
     void provideInput(AudioBus&, size_t framesToProcess) override;
     void setClient(WeakPtr<AudioSourceProviderClient>&&) override;
@@ -88,6 +91,7 @@ private:
     };
     const Ref<MainThreadNotifier<MainThreadNotification>> m_notifier;
     GRefPtr<GstElement> m_audioSinkBin;
+    GRefPtr<GstElement> m_platformAudioSink;
     WeakPtr<AudioSourceProviderClient> m_client;
     int m_deinterleaveSourcePads { 0 };
     int m_deinterleaveConfiguredSourcePads { 0 };
