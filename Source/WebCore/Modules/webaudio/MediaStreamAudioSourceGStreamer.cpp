@@ -66,9 +66,12 @@ void MediaStreamAudioSource::consumeAudio(AudioBus& bus, size_t numberOfFrames)
     m_numberOfFrames += numberOfFrames;
 
     // Lazily initialize caps, the settings don't change so this is OK.
+    // The samples are interleaved: consumers such as the LibWebRTC outgoing source queue buffers in a
+    // GstAdapter and cut them at arbitrary frame counts, which only works for interleaved audio. With a
+    // non-interleaved stereo layout the cuts mixed left and right blocks, and the single input pointer
+    // handed to the audio converter left the second channel undefined, so the peer received noise.
     if (!m_caps || GST_AUDIO_INFO_CHANNELS(&m_info) != static_cast<int>(bus.numberOfChannels())) {
         gst_audio_info_set_format(&m_info, GST_AUDIO_FORMAT_F32LE, m_currentSettings.sampleRate(), bus.numberOfChannels(), nullptr);
-        GST_AUDIO_INFO_LAYOUT(&m_info) = GST_AUDIO_LAYOUT_NON_INTERLEAVED;
         m_caps = adoptGRef(gst_audio_info_to_caps(&m_info));
     }
 
@@ -81,8 +84,16 @@ void MediaStreamAudioSource::consumeAudio(AudioBus& bus, size_t numberOfFrames)
     {
         GstMappedBuffer map(buffer, GST_MAP_WRITE);
         auto dest = map.mutableSpan<float>();
-        for (size_t channel = 0; channel < channels; ++channel)
-            memcpySpan(dest.subspan(channel * numberOfFrames, numberOfFrames), bus.channel(channel)->span());
+        if (channels == 1)
+            memcpySpan(dest.first(numberOfFrames), bus.channel(0)->span().first(numberOfFrames));
+        else {
+            auto left = bus.channel(0)->span().first(numberOfFrames);
+            auto right = bus.channel(1)->span().first(numberOfFrames);
+            for (size_t frame = 0; frame < numberOfFrames; ++frame) {
+                dest[2 * frame] = left[frame];
+                dest[2 * frame + 1] = right[frame];
+            }
+        }
     }
 
     gst_buffer_add_audio_meta(buffer.get(), &m_info, numberOfFrames, nullptr);
