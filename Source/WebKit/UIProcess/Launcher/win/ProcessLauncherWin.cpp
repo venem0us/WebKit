@@ -29,11 +29,116 @@
 
 #include "Connection.h"
 #include "IPCUtilities.h"
+#include "Logging.h"
 #include <shlwapi.h>
 #include <wtf/RunLoop.h>
+#include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
 #include <wtf/text/StringBuilder.h>
 
 namespace WebKit {
+
+// Glass: how the helper processes are started on Windows.
+// - They inherit only the handles they need (the IPC handle, and the std handles of a diagnostic run), not every
+//   inheritable handle of the browser.
+// - Web processes run in a job object that ends them when the browser goes away and stops them changing the desktop,
+//   display or system settings, or logging the user off.
+// - They can't start processes (GStreamer then scans its plugins in-process when its registry is stale), and don't
+//   load DLLs from network shares or low-integrity files. Web processes also turn off the legacy ways other programs
+//   inject code (AppInit DLLs, global hooks, Winsock LSPs) and fail fast on a bad handle.
+// GLASS_LAUNCH_POLICY=off starts them the old way (for diagnosing a problem these cause).
+
+static bool isLaunchPolicyEnabled()
+{
+    static const bool enabled = [] {
+        wchar_t value[8] { };
+        DWORD length = ::GetEnvironmentVariableW(L"GLASS_LAUNCH_POLICY", value, std::size(value));
+        return !(length && length < std::size(value) && !_wcsicmp(value, L"off"));
+    }();
+    return enabled;
+}
+
+// Web processes only: the network process must be able to finish its writes (cookies, storage, clearing data on
+// exit) after the browser has gone, so it isn't ended with the job; the GPU process holds nothing worth limiting.
+static HANDLE jobFor(ProcessLauncher::ProcessType processType)
+{
+    if (processType != ProcessLauncher::ProcessType::Web)
+        return nullptr;
+    // Kept for the browser's lifetime: closing it ends the processes in it.
+    static HANDLE webJob = [] () -> HANDLE {
+        HANDLE job = ::CreateJobObjectW(nullptr, nullptr);
+        if (!job)
+            return nullptr;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits { };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        JOBOBJECT_BASIC_UI_RESTRICTIONS ui { };
+        ui.UIRestrictionsClass = JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS;
+        if (!::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))
+            || !::SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof(ui))) {
+            RELEASE_LOG_ERROR(Process, "Couldn't set up the job object for web processes: %lu", ::GetLastError());
+            ::CloseHandle(job);
+            return nullptr;
+        }
+        return job;
+    }();
+    return webJob;
+}
+
+static DWORD64 mitigationsFor(ProcessLauncher::ProcessType processType)
+{
+    DWORD64 policy = PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
+        | PROCESS_CREATION_MITIGATION_POLICY_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
+    if (processType == ProcessLauncher::ProcessType::Web) {
+        policy |= PROCESS_CREATION_MITIGATION_POLICY_EXTENSION_POINT_DISABLE_ALWAYS_ON
+            | PROCESS_CREATION_MITIGATION_POLICY_STRICT_HANDLE_CHECKS_ALWAYS_ON;
+    }
+    return policy;
+}
+
+// Starts the process with the launch policy above; false if Windows refused any of it (the caller then starts it the
+// old way). Everything handed to UpdateProcThreadAttribute must stay alive until CreateProcess returns.
+static bool createProcessWithPolicy(ProcessLauncher::ProcessType processType, wchar_t* commandLine, STARTUPINFO& startupInfo, HANDLE clientIdentifier, PROCESS_INFORMATION& processInformation)
+{
+    Vector<HANDLE, 4> inherited { clientIdentifier };
+    if (startupInfo.dwFlags & STARTF_USESTDHANDLES) {
+        for (HANDLE handle : { startupInfo.hStdInput, startupInfo.hStdOutput, startupInfo.hStdError }) {
+            DWORD flags = 0;
+            // The list may only hold inheritable handles, each once; others weren't inherited before either.
+            if (handle && handle != INVALID_HANDLE_VALUE && ::GetHandleInformation(handle, &flags) && (flags & HANDLE_FLAG_INHERIT) && !inherited.contains(handle))
+                inherited.append(handle);
+        }
+    }
+    DWORD64 mitigations = mitigationsFor(processType);
+    DWORD childPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+    HANDLE job = jobFor(processType);
+
+    const DWORD attributeCount = job ? 4 : 3;
+    SIZE_T size = 0;
+    ::InitializeProcThreadAttributeList(nullptr, attributeCount, 0, &size);
+    Vector<uint8_t> buffer(size);
+    auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.mutableSpan().data());
+    if (!::InitializeProcThreadAttributeList(attributes, attributeCount, 0, &size))
+        return false;
+
+    bool ok = ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.mutableSpan().data(), inherited.size() * sizeof(HANDLE), nullptr, nullptr)
+        && ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &mitigations, sizeof(mitigations), nullptr, nullptr)
+        && ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &childPolicy, sizeof(childPolicy), nullptr, nullptr)
+        && (!job || ::UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof(job), nullptr, nullptr));
+
+    if (ok) {
+        STARTUPINFOEX startupInfoEx { };
+        startupInfoEx.StartupInfo = startupInfo;
+        startupInfoEx.StartupInfo.cb = sizeof(startupInfoEx);
+        startupInfoEx.lpAttributeList = attributes;
+        // CREATE_NO_WINDOW: the helpers are console programs, and without it each gets a hidden console and a
+        // conhost.exe child process, which the child-process policy would refuse.
+        ok = ::CreateProcess(nullptr, commandLine, nullptr, nullptr, true, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
+    }
+    if (!ok)
+        RELEASE_LOG_ERROR(Process, "Starting a helper process with the launch policy failed (%lu); starting it without", ::GetLastError());
+    ::DeleteProcThreadAttributeList(attributes);
+    return ok;
+}
 
 static LPCWSTR processName(ProcessLauncher::ProcessType processType)
 {
@@ -109,7 +214,9 @@ void ProcessLauncher::launchProcess()
         startupInfo.hStdError = parentError;
     }
     PROCESS_INFORMATION processInformation { };
-    BOOL result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, 0, 0, 0, &startupInfo, &processInformation);
+    BOOL result = isLaunchPolicyEnabled() && createProcessWithPolicy(m_launchOptions.processType, commandLine.mutableSpan().data(), startupInfo, clientIdentifier, processInformation);
+    if (!result)
+        result = ::CreateProcess(0, commandLine.mutableSpan().data(), 0, 0, true, 0, 0, 0, &startupInfo, &processInformation);
 
     // We can now close the client identifier handle.
     ::CloseHandle(clientIdentifier);
