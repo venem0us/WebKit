@@ -64,6 +64,7 @@ struct WindowsWebAuthn {
     decltype(&::WebAuthNGetCancellationId) getCancellationId { nullptr };
     decltype(&::WebAuthNCancelCurrentOperation) cancelCurrentOperation { nullptr };
     decltype(&::WebAuthNGetErrorName) getErrorName { nullptr };
+    decltype(&::WebAuthNDeletePlatformCredential) deletePlatformCredential { nullptr }; // API 4 and later
     DWORD apiVersion { 0 };
 
     bool isAvailable() const { return makeCredential && getAssertion && freeCredentialAttestation && freeAssertion; }
@@ -88,6 +89,7 @@ const WindowsWebAuthn& windowsWebAuthn()
         load(api.getCancellationId, "WebAuthNGetCancellationId");
         load(api.cancelCurrentOperation, "WebAuthNCancelCurrentOperation");
         load(api.getErrorName, "WebAuthNGetErrorName");
+        load(api.deletePlatformCredential, "WebAuthNDeletePlatformCredential");
         api.apiVersion = api.getApiVersionNumber ? api.getApiVersionNumber() : WEBAUTHN_API_VERSION_1;
         return api;
     }();
@@ -442,6 +444,24 @@ ExceptionData exceptionForWindowsError(HRESULT hr, const String& errorName)
     }
 }
 
+// A passkey that Windows Hello saved for a request the page no longer waits for (it aborted, navigated or closed
+// before the user finished Windows' dialog). The site never received it, so it could never be used or removed from
+// the site's side: delete it from Windows Hello. Passkeys saved on a phone or security key can't be deleted from here.
+void deleteAbandonedPlatformCredential(Vector<uint8_t>&& credentialID)
+{
+    auto& api = windowsWebAuthn();
+    if (!api.deletePlatformCredential || credentialID.isEmpty()) {
+        RELEASE_LOG_ERROR(WebAuthn, "Windows saved a passkey after its request was aborted, and this Windows can't delete it");
+        return;
+    }
+    Thread::create("WebAuthn cleanup"_s, [credentialID = WTF::move(credentialID)] {
+        HRESULT hr = windowsWebAuthn().deletePlatformCredential(credentialID.size(), credentialID.span().data());
+        diagnostic("deleted a passkey saved after its request was aborted: 0x%08lx", static_cast<unsigned long>(hr));
+        if (FAILED(hr))
+            RELEASE_LOG_ERROR(WebAuthn, "Deleting a passkey saved after its request was aborted failed: 0x%08lx", static_cast<unsigned long>(hr));
+    })->detach();
+}
+
 } // namespace
 
 void WebAuthenticatorCoordinatorProxy::performRequest(WebAuthenticationRequestData&& data, RequestCompletionHandler&& handler)
@@ -620,8 +640,15 @@ void WebAuthenticatorCoordinatorProxy::performRequestOnWindows(WebAuthentication
         auto result = runWindowsRequest(request);
         callOnMainRunLoop([weakThis = WTF::move(weakThis), requestID, isCreate, result = WTF::move(result), clientDataJSON = WTF::move(clientDataJSON), wantsCredentialProperties, wanted]() mutable {
             RefPtr protectedThis = weakThis.get();
-            if (!protectedThis)
+            // Nobody waits for this result any more (the page aborted, navigated or closed meanwhile). Windows honours
+            // a cancel on its own, but should it still save a Windows Hello passkey, delete it (see the function).
+            bool abandoned = !protectedThis || requestID != protectedThis->m_windowsRequestID || !protectedThis->m_windowsCompletionHandler;
+            if (abandoned) {
+                diagnostic("result for an abandoned %s request: 0x%08lx, transport 0x%lx", isCreate ? "create" : "get", static_cast<unsigned long>(result.hr), result.usedTransport);
+                if (isCreate && SUCCEEDED(result.hr) && (result.usedTransport & WEBAUTHN_CTAP_TRANSPORT_INTERNAL))
+                    deleteAbandonedPlatformCredential(WTF::move(result.rawID));
                 return;
+            }
             if (FAILED(result.hr))
                 return protectedThis->finishWindowsRequest(requestID, { }, (AuthenticatorAttachment)0, exceptionForWindowsError(result.hr, result.errorName));
 
@@ -698,11 +725,10 @@ void WebAuthenticatorCoordinatorProxy::finishWindowsRequest(uint64_t requestID, 
 
 void WebAuthenticatorCoordinatorProxy::cancel(CompletionHandler<void()>&& handler)
 {
-    // The page aborted (AbortController), navigated or closed. Windows is asked to cancel, but once its "Save your
-    // passkey" or sign-in dialog shows it stays until the user closes it (WebAuthNCancelCurrentOperation succeeds and
-    // the blocked call keeps waiting; checked outside WebKit on Windows 11, API version 9). So the page gets its
-    // answer now, as the spec expects for an abort, and whatever Windows returns later is dropped (finishWindowsRequest
-    // ignores a request that was already answered).
+    // The page aborted (AbortController), navigated or closed. Windows is asked to cancel. On Windows 11 (API 9) a
+    // dialog at its PIN step closes at once; its first screen stays until the user acts, and then ends as cancelled
+    // without saving anything. So the page gets its answer now, as the spec expects for an abort. Whatever Windows
+    // returns later is dropped, and a Windows Hello passkey it saved anyway is deleted (performRequest's callback).
     diagnostic("cancel: pending %d, cancellation id %d", !!m_windowsCompletionHandler, m_windowsHasCancellationID);
     if (m_windowsCompletionHandler && m_windowsHasCancellationID) {
         auto& api = windowsWebAuthn();
