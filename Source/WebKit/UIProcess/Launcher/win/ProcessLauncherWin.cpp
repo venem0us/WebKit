@@ -130,9 +130,11 @@ static bool createProcessWithPolicy(ProcessLauncher::ProcessType processType, wc
         startupInfoEx.StartupInfo = startupInfo;
         startupInfoEx.StartupInfo.cb = sizeof(startupInfoEx);
         startupInfoEx.lpAttributeList = attributes;
-        // CREATE_NO_WINDOW: the helpers are console programs, and without it each gets a hidden console and a
-        // conhost.exe child process, which the child-process policy would refuse.
-        ok = ::CreateProcess(nullptr, commandLine, nullptr, nullptr, true, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
+        // DETACHED_PROCESS: the helpers are console programs. Started from a process without a console, each would
+        // get a console of its own, and Windows creates one by starting conhost.exe for the new process; the
+        // child-process policy refuses that, and the helper then fails to initialize (STATUS_DLL_INIT_FAILED).
+        // CREATE_NO_WINDOW is not enough: it still creates a (hidden) console. Detached, the helper has none.
+        ok = ::CreateProcess(nullptr, commandLine, nullptr, nullptr, true, EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
     }
     if (!ok)
         RELEASE_LOG_ERROR(Process, "Starting a helper process with the launch policy failed (%lu); starting it without", ::GetLastError());
