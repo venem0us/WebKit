@@ -55,6 +55,12 @@
 #include <WebCore/VideoFrameCV.h>
 #include <WebCore/WebAudioBufferList.h>
 #include <wtf/cocoa/Entitlements.h>
+#else
+#include "RemoteCaptureSampleManagerMessages.h"
+#include <WebCore/GStreamerCommon.h>
+#include <WebCore/SharedMemory.h>
+#include <WebCore/VideoFrameGStreamer.h>
+#include <gst/video/video.h>
 #endif
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_connectionProxy->connection())
@@ -457,11 +463,45 @@ private:
         auto reference = m_videoFrameObjectHeap->add(frame);
         m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailable(m_id, reference, properties, metadata), 0);
 #else
-        // FIXME (Glass S3 M1 item 6): send the frame's planes through shared memory to the web process.
-        UNUSED_PARAM(frame);
-        UNUSED_PARAM(metadata);
+        sendGStreamerVideoFrame(frame, metadata);
 #endif
     }
+
+#if !PLATFORM(COCOA)
+    // Glass: the GStreamer port has no cross-process video frame object, so each frame's bytes are copied into
+    // read-only shared memory that the web process wraps without copying again. A frame that can't be sent is dropped.
+    void sendGStreamerVideoFrame(VideoFrame& frame, VideoFrameTimeMetadata metadata)
+    {
+        RefPtr gstreamerFrame = dynamicDowncast<VideoFrameGStreamer>(frame);
+        if (!gstreamerFrame)
+            return;
+
+        auto sample = gstreamerFrame->memoryType() == VideoFrameGStreamer::MemoryType::System ? gstreamerFrame->sample() : gstreamerFrame->downloadSample();
+        auto* caps = sample ? gst_sample_get_caps(sample.get()) : nullptr;
+        auto* buffer = sample ? gst_sample_get_buffer(sample.get()) : nullptr;
+        GstVideoInfo info;
+        if (!caps || !buffer || !gst_video_info_from_caps(&info, caps))
+            return;
+
+        std::array<uint64_t, 4> planeOffsets { };
+        std::array<int32_t, 4> planeStrides { };
+        auto* videoMeta = gst_buffer_get_video_meta(buffer);
+        for (unsigned plane = 0; plane < GST_VIDEO_INFO_N_PLANES(&info) && plane < planeOffsets.size(); ++plane) {
+            planeOffsets[plane] = videoMeta ? videoMeta->offset[plane] : GST_VIDEO_INFO_PLANE_OFFSET(&info, plane);
+            planeStrides[plane] = videoMeta ? videoMeta->stride[plane] : GST_VIDEO_INFO_PLANE_STRIDE(&info, plane);
+        }
+
+        GstMappedBuffer mappedBuffer(buffer, GST_MAP_READ);
+        if (!mappedBuffer)
+            return;
+        auto frameData = SharedMemory::Handle::createCopy(mappedBuffer.span<uint8_t>(), SharedMemory::Protection::ReadOnly);
+        if (!frameData)
+            return;
+
+        GUniquePtr<char> capsString(gst_caps_to_string(caps));
+        m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailableGStreamer(m_id, WTF::move(*frameData), String::fromLatin1(capsString.get()), planeOffsets, planeStrides, frame.rotation(), frame.isMirrored(), frame.presentationTime(), metadata), 0);
+    }
+#endif
 
     bool preventSourceFromEnding()
     {

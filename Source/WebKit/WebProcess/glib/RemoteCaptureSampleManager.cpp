@@ -29,7 +29,13 @@
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(MEDIA_STREAM)
 
 #include "../cocoa/RemoteRealtimeVideoSource.h"
+#include "Logging.h"
+#include "RemoteCaptureSampleManagerMessages.h"
 #include "UserMediaCaptureManager.h"
+#include <WebCore/GStreamerCommon.h>
+#include <WebCore/VideoFrameGStreamer.h>
+#include <gst/video/video.h>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -69,8 +75,13 @@ void RemoteCaptureSampleManager::setConnection(RefPtr<IPC::Connection>&& connect
     if (m_connection == connection)
         return;
 
-    // FIXME (Glass S3 M1 item 6): move the frame message receiver from the old connection to the new one.
+    if (RefPtr oldConnection = m_connection)
+        oldConnection->removeWorkQueueMessageReceiver(Messages::RemoteCaptureSampleManager::messageReceiverName());
+
     m_connection = WTF::move(connection);
+
+    if (RefPtr newConnection = m_connection)
+        newConnection->addWorkQueueMessageReceiver(Messages::RemoteCaptureSampleManager::messageReceiverName(), m_queue, *this);
 }
 
 void RemoteCaptureSampleManager::addSource(Ref<RemoteRealtimeVideoSource>&& source)
@@ -97,6 +108,78 @@ void RemoteCaptureSampleManager::didUpdateSourceConnection(IPC::Connection& conn
 {
     ASSERT(isMainRunLoop());
     setConnection(&connection);
+}
+
+// Each plane must lie inside the frame's shared memory before GStreamer reads it.
+static bool planesFitInFrameData(const GstVideoInfo& info, const std::array<uint64_t, 4>& planeOffsets, const std::array<int32_t, 4>& planeStrides, size_t dataSize)
+{
+    auto planeCount = GST_VIDEO_INFO_N_PLANES(&info);
+    if (!planeCount || planeCount > planeOffsets.size())
+        return false;
+
+    for (unsigned plane = 0; plane < planeCount; ++plane) {
+        int components[GST_VIDEO_MAX_COMPONENTS];
+        gst_video_format_info_component(info.finfo, plane, components);
+        if (components[0] < 0 || planeStrides[plane] <= 0)
+            return false;
+        uint64_t rows = GST_VIDEO_INFO_COMP_HEIGHT(&info, components[0]);
+        auto planeSize = CheckedUint64(rows) * static_cast<uint64_t>(planeStrides[plane]);
+        auto planeEnd = planeSize + planeOffsets[plane];
+        if (planeEnd.hasOverflowed() || planeEnd.value() > dataSize)
+            return false;
+    }
+    return true;
+}
+
+void RemoteCaptureSampleManager::videoFrameAvailableGStreamer(RealtimeMediaSourceIdentifier identifier, SharedMemory::Handle&& frameData, String&& caps, std::array<uint64_t, 4>&& planeOffsets, std::array<int32_t, 4>&& planeStrides, VideoFrameRotation rotation, bool mirrored, MediaTime presentationTime, VideoFrameTimeMetadata metadata)
+{
+    RELEASE_ASSERT(!isMainRunLoop());
+
+    // Map first, so the frame's memory is released even when it is dropped.
+    RefPtr memory = SharedMemory::map(WTF::move(frameData), SharedMemory::Protection::ReadOnly);
+
+    auto iterator = m_videoSources.find(identifier);
+    if (iterator == m_videoSources.end()) {
+        RELEASE_LOG_ERROR(WebRTC, "Unable to find source %llu for videoFrameAvailableGStreamer", identifier.toUInt64());
+        return;
+    }
+    if (!memory)
+        return;
+
+    auto gstCaps = adoptGRef(gst_caps_from_string(caps.utf8().data()));
+    GstVideoInfo info;
+    if (!gstCaps || !gst_video_info_from_caps(&info, gstCaps.get()) || !planesFitInFrameData(info, planeOffsets, planeStrides, memory->size())) {
+        RELEASE_LOG_ERROR(WebRTC, "Dropping a camera frame with an unusable layout for source %llu", identifier.toUInt64());
+        return;
+    }
+
+    // The buffer keeps the mapping alive and reads it in place.
+    auto dataSize = memory->size();
+    auto* data = const_cast<uint8_t*>(memory->span().data());
+    auto* leakedMemory = memory.leakRef();
+    auto buffer = adoptGRef(gst_buffer_new_wrapped_full(GST_MEMORY_FLAG_READONLY, data, dataSize, 0, dataSize, leakedMemory, [](gpointer memory) {
+        static_cast<SharedMemory*>(memory)->deref();
+    }));
+
+    gsize offsets[GST_VIDEO_MAX_PLANES] { };
+    gint strides[GST_VIDEO_MAX_PLANES] { };
+    for (unsigned plane = 0; plane < GST_VIDEO_INFO_N_PLANES(&info); ++plane) {
+        offsets[plane] = planeOffsets[plane];
+        strides[plane] = planeStrides[plane];
+    }
+    gst_buffer_add_video_meta_full(buffer.get(), GST_VIDEO_FRAME_FLAG_NONE, GST_VIDEO_INFO_FORMAT(&info), GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info), GST_VIDEO_INFO_N_PLANES(&info), offsets, strides);
+    if (presentationTime.isValid())
+        GST_BUFFER_PTS(buffer.get()) = toGstClockTime(presentationTime);
+
+    auto sample = adoptGRef(gst_sample_new(buffer.get(), gstCaps.get(), nullptr, nullptr));
+    VideoFrameGStreamer::CreateOptions options(IntSize(GST_VIDEO_INFO_WIDTH(&info), GST_VIDEO_INFO_HEIGHT(&info)));
+    options.presentationTime = presentationTime;
+    options.rotation = rotation;
+    options.isMirrored = mirrored;
+    options.timeMetadata = metadata;
+    Ref videoFrame = VideoFrameGStreamer::create(WTF::move(sample), options);
+
+    Ref { iterator->value }->remoteVideoFrameAvailable(videoFrame.get(), metadata);
 }
 
 } // namespace WebKit

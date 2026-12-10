@@ -30,9 +30,15 @@
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
+#include "WorkQueueMessageReceiver.h"
 #include <WebCore/RealtimeMediaSourceIdentifier.h>
+#include <WebCore/SharedMemory.h>
+#include <WebCore/VideoFrame.h>
+#include <WebCore/VideoFrameTimeMetadata.h>
+#include <array>
 #include <wtf/CheckedRef.h>
 #include <wtf/HashMap.h>
+#include <wtf/MediaTime.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/WorkQueue.h>
 
@@ -41,15 +47,15 @@ namespace WebKit {
 class RemoteRealtimeVideoSource;
 class UserMediaCaptureManager;
 
-class RemoteCaptureSampleManager {
+class RemoteCaptureSampleManager : public IPC::WorkQueueMessageReceiver<WTF::DestructionThread::Any> {
     WTF_MAKE_TZONE_ALLOCATED(RemoteCaptureSampleManager);
     WTF_MAKE_NONCOPYABLE(RemoteCaptureSampleManager);
 public:
     explicit RemoteCaptureSampleManager(UserMediaCaptureManager&);
     ~RemoteCaptureSampleManager();
 
-    void ref() const;
-    void deref() const;
+    void ref() const final;
+    void deref() const final;
 
     void stopListeningForIPC();
 
@@ -57,14 +63,20 @@ public:
     void removeSource(WebCore::RealtimeMediaSourceIdentifier);
     void didUpdateSourceConnection(IPC::Connection&);
 
+    // IPC::WorkQueueMessageReceiver.
+    void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
+
 private:
+    // Messages::RemoteCaptureSampleManager, on m_queue.
+    void videoFrameAvailableGStreamer(WebCore::RealtimeMediaSourceIdentifier, WebCore::SharedMemory::Handle&&, String&& caps, std::array<uint64_t, 4>&& planeOffsets, std::array<int32_t, 4>&& planeStrides, WebCore::VideoFrameRotation, bool mirrored, MediaTime presentationTime, WebCore::VideoFrameTimeMetadata);
+
     void setConnection(RefPtr<IPC::Connection>&&);
 
     const CheckedRef<UserMediaCaptureManager> m_manager;
     const Ref<WorkQueue> m_queue;
     RefPtr<IPC::Connection> m_connection;
 
-    // Used on m_queue only, where frames will arrive (FIXME (Glass S3 M1 item 6): receive them).
+    // Used on m_queue only, where frames arrive.
     HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeVideoSource>> m_videoSources;
 };
 
