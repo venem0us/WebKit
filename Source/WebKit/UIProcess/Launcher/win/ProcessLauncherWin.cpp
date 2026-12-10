@@ -46,6 +46,9 @@ namespace WebKit {
 // - They can't start processes (GStreamer then scans its plugins in-process when its registry is stale), and don't
 //   load DLLs from network shares or low-integrity files. Web processes also turn off the legacy ways other programs
 //   inject code (AppInit DLLs, global hooks, Winsock LSPs) and fail fast on a bad handle.
+// - With GLASS_LOW_INTEGRITY=1 (the embedder sets it), web processes run at low integrity: they can't write the user's
+//   files or registry, or open the browser's processes. The embedder gives them a folder they may write in through
+//   GLASS_WEB_TEMP and GLASS_WEB_CRASH_DIR (WebProcessMainWin.cpp). Handles reach them by push (ConnectionWin.cpp).
 // GLASS_LAUNCH_POLICY=off starts them the old way (for diagnosing a problem these cause).
 
 static bool isLaunchPolicyEnabled()
@@ -56,6 +59,49 @@ static bool isLaunchPolicyEnabled()
         return !(length && length < std::size(value) && !_wcsicmp(value, L"off"));
     }();
     return enabled;
+}
+
+static bool isLowIntegrityRequested()
+{
+    static const bool requested = [] {
+        wchar_t value[8] { };
+        DWORD length = ::GetEnvironmentVariableW(L"GLASS_LOW_INTEGRITY", value, std::size(value));
+        return length && length < std::size(value) && !wcscmp(value, L"1");
+    }();
+    return requested;
+}
+
+// A copy of this process's token at low integrity, for web processes; null if not requested or if it can't be made.
+// Lowering the copy needs no privilege, and CreateProcessAsUser accepts it: it's a restricted version of our own.
+static HANDLE lowIntegrityTokenFor(ProcessLauncher::ProcessType processType)
+{
+    if (processType != ProcessLauncher::ProcessType::Web || !isLowIntegrityRequested())
+        return nullptr;
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &token))
+        return nullptr;
+    HANDLE lowToken = nullptr;
+    bool ok = ::DuplicateTokenEx(token, 0, nullptr, SecurityImpersonation, TokenPrimary, &lowToken);
+    ::CloseHandle(token);
+    if (!ok)
+        return nullptr;
+
+    SID_IDENTIFIER_AUTHORITY mandatoryLabel = SECURITY_MANDATORY_LABEL_AUTHORITY;
+    PSID lowSid = nullptr;
+    ok = ::AllocateAndInitializeSid(&mandatoryLabel, 1, SECURITY_MANDATORY_LOW_RID, 0, 0, 0, 0, 0, 0, 0, &lowSid);
+    if (ok) {
+        TOKEN_MANDATORY_LABEL label { };
+        label.Label.Attributes = SE_GROUP_INTEGRITY;
+        label.Label.Sid = lowSid;
+        ok = ::SetTokenInformation(lowToken, TokenIntegrityLevel, &label, sizeof(label) + ::GetLengthSid(lowSid));
+        ::FreeSid(lowSid);
+    }
+    if (!ok) {
+        RELEASE_LOG_ERROR(Process, "Couldn't make a low-integrity token for a web process (%lu)", ::GetLastError());
+        ::CloseHandle(lowToken);
+        return nullptr;
+    }
+    return lowToken;
 }
 
 // Web processes only: the network process must be able to finish its writes (cookies, storage, clearing data on
@@ -134,7 +180,15 @@ static bool createProcessWithPolicy(ProcessLauncher::ProcessType processType, wc
         // get a console of its own, and Windows creates one by starting conhost.exe for the new process; the
         // child-process policy refuses that, and the helper then fails to initialize (STATUS_DLL_INIT_FAILED).
         // CREATE_NO_WINDOW is not enough: it still creates a (hidden) console. Detached, the helper has none.
-        ok = ::CreateProcess(nullptr, commandLine, nullptr, nullptr, true, EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
+        DWORD flags = EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS;
+        bool started = false;
+        if (HANDLE lowToken = lowIntegrityTokenFor(processType)) {
+            started = ::CreateProcessAsUserW(lowToken, nullptr, commandLine, nullptr, nullptr, true, flags, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
+            if (!started)
+                RELEASE_LOG_ERROR(Process, "Starting a web process at low integrity failed (%lu); starting it at the usual level", ::GetLastError());
+            ::CloseHandle(lowToken);
+        }
+        ok = started || ::CreateProcess(nullptr, commandLine, nullptr, nullptr, true, flags, nullptr, nullptr, &startupInfoEx.StartupInfo, &processInformation);
     }
     if (!ok)
         RELEASE_LOG_ERROR(Process, "Starting a helper process with the launch policy failed (%lu); starting it without", ::GetLastError());
