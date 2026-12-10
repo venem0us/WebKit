@@ -65,6 +65,7 @@
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include "RealtimeMediaSourceCenterValidDevicesCoder.h"
 #include <WebCore/RealtimeMediaSourceCenter.h>
 
 namespace WebCore {

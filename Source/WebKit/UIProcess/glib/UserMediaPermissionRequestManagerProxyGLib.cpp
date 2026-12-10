@@ -19,6 +19,7 @@
 #include "config.h"
 #include "UserMediaPermissionRequestManagerProxy.h"
 
+#include "RealtimeMediaSourceCenterValidDevicesCoder.h"
 #include "UserMediaCaptureManagerMessages.h"
 #include "WebPageProxy.h"
 #include "WebPreferences.h"
@@ -32,13 +33,6 @@
 #include <WebCore/ContextDestructionObserverInlines.h>
 #include <WebCore/MediaConstraintType.h>
 #include <WebCore/UserMediaRequest.h>
-
-namespace IPC {
-class Decoder;
-template<> struct ArgumentCoder<WebCore::RealtimeMediaSourceCenter::ValidDevices> {
-    static std::optional<WebCore::RealtimeMediaSourceCenter::ValidDevices> decode(Decoder&);
-};
-}
 
 namespace WebKit {
 using namespace WebCore;
