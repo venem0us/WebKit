@@ -976,6 +976,11 @@ private:
     void invokeReadEventHandler();
     void invokeWriteEventHandler();
     bool sendOutgoingMessage(UniqueRef<Encoder>&&);
+    void sendHello();
+    bool writeFrame(Vector<uint8_t>&&);
+    void didReceiveFrame(std::span<const uint8_t>);
+    bool setRemoteProcess(DWORD processID);
+    std::optional<Vector<Attachment>> receiveAttachments(std::span<const uint8_t>);
 
     class EventListener {
     public:
@@ -994,9 +999,18 @@ private:
 
     Vector<uint8_t> m_readBuffer;
     EventListener m_readListener;
-    std::unique_ptr<Encoder> m_pendingWriteEncoder;
+    Vector<uint8_t> m_pendingWriteFrame;
+    bool m_writeInFlight { false };
     EventListener m_writeListener;
     HANDLE m_connectionPipe { INVALID_HANDLE_VALUE };
+
+    // The process at the other end, from the first frame it sent (every frame names its sender). Messages wait until
+    // it's known, because how handles are handed over depends on it. m_remoteProcess is open only when this process
+    // may take handles out of it (it isn't more trusted than this one); otherwise handles are handed over by the
+    // other side. m_pushesHandles: the other side is less trusted, so this side puts handles into it.
+    std::optional<DWORD> m_remoteProcessID;
+    Win32Handle m_remoteProcess;
+    bool m_pushesHandles { false };
 #endif
 
 #if ENABLE(IPC_TESTING_API)

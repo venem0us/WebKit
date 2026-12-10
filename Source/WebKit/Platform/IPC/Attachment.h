@@ -39,6 +39,10 @@
 #include <wtf/unix/UnixFileDescriptor.h>
 #endif
 
+#if OS(WINDOWS)
+#include <wtf/win/Win32Handle.h>
+#endif
+
 namespace IPC {
 
 // IPC::Attachment is a type representing objects that cannot be transferred as data,
@@ -46,7 +50,8 @@ namespace IPC {
 #if OS(DARWIN)
 using Attachment = MachSendRight;
 #elif OS(WINDOWS)
-struct Attachment { }; // Windows does not need attachments at the moment.
+// The connection hands each handle over to the receiving process when it sends the message (ConnectionWin.cpp).
+using Attachment = Win32Handle;
 #elif OS(ANDROID)
 using Attachment = Variant<UnixFileDescriptor, RefPtr<AHardwareBuffer>>;
 #elif USE(UNIX_DOMAIN_SOCKETS)

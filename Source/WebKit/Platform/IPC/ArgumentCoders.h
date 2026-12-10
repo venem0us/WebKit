@@ -54,6 +54,9 @@
 #if USE(UNIX_DOMAIN_SOCKETS)
 #include "ArgumentCodersUnix.h"
 #endif
+#if OS(WINDOWS)
+#include "ArgumentCodersWin.h"
+#endif
 
 namespace IPC {
 
