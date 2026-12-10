@@ -29,12 +29,82 @@
 #include "Decoder.h"
 #include "Encoder.h"
 #include "IPCUtilities.h"
+#include "Logging.h"
 #include <wtf/ArgumentCoder.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/HexNumber.h>
+#include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
 
 namespace IPC {
+
+// Every frame on the pipe is a message, then one entry for each of its attachments (handles), then a footer naming
+// the sender. Each side's first frame is a hello: no message, no attachments.
+//
+// Handing a handle over needs DuplicateHandle with a handle to the other process opened with PROCESS_DUP_HANDLE,
+// which Windows refuses towards a more trusted (higher integrity) process. So a handle goes to a less trusted
+// receiver (a web process at low integrity) by push: the sender puts it into the receiver and sends its value there.
+// Otherwise the receiver pulls it out of the sender, which closes the sender's copy. Only a process below medium
+// integrity accepts pushed handles: a less trusted sender can't make a more trusted receiver adopt a handle value.
+enum class AttachmentTransfer : uint32_t { None, Pull, Push };
+
+struct FrameAttachment {
+    uint64_t value;
+    AttachmentTransfer transfer;
+    uint32_t reserved;
+};
+static_assert(sizeof(FrameAttachment) == 16);
+
+struct FrameFooter {
+    uint32_t attachmentCount;
+    uint32_t senderProcessID;
+    uint32_t reserved;
+    uint32_t magic;
+};
+static_assert(sizeof(FrameFooter) == 16);
+
+static constexpr uint32_t frameMagic = 0x47495043;
+
+// Pseudo-handles (the current process, thread, token...) are small negative values; they never travel.
+static bool isRealHandleValue(uint64_t value)
+{
+    auto valueAsInt = static_cast<int32_t>(value);
+    return value && (valueAsInt >= 0 || valueAsInt < -12);
+}
+
+static std::optional<DWORD> integrityLevel(HANDLE process)
+{
+    HANDLE token = nullptr;
+    if (!::OpenProcessToken(process, TOKEN_QUERY, &token))
+        return std::nullopt;
+    auto closeToken = makeScopeExit([&] {
+        ::CloseHandle(token);
+    });
+    DWORD size = 0;
+    ::GetTokenInformation(token, TokenIntegrityLevel, nullptr, 0, &size);
+    if (size < sizeof(TOKEN_MANDATORY_LABEL))
+        return std::nullopt;
+    Vector<uint8_t> buffer(size);
+    if (!::GetTokenInformation(token, TokenIntegrityLevel, buffer.mutableSpan().data(), size, &size))
+        return std::nullopt;
+    PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer.mutableSpan().data())->Label.Sid;
+    UCHAR count = *::GetSidSubAuthorityCount(sid);
+    if (!count)
+        return std::nullopt;
+    return *::GetSidSubAuthority(sid, count - 1);
+}
+
+static std::optional<DWORD> ownIntegrityLevel()
+{
+    static std::optional<DWORD> level = integrityLevel(::GetCurrentProcess());
+    return level;
+}
+
+static bool acceptsPushedHandles()
+{
+    auto level = ownIntegrityLevel();
+    return level && *level < SECURITY_MANDATORY_MEDIUM_RID;
+}
 
 // FIXME: Rename this or use a different constant on windows.
 static const size_t inlineMessageMaxSize = 4096;
@@ -88,6 +158,7 @@ void Connection::platformInvalidate()
 
     ::CloseHandle(m_connectionPipe);
     m_connectionPipe = INVALID_HANDLE_VALUE;
+    m_remoteProcess = { };
 }
 
 void Connection::readEventHandler()
@@ -141,12 +212,10 @@ void Connection::readEventHandler()
         }
 
         if (!m_readBuffer.isEmpty()) {
-            // We have a message, let's dispatch it.
-            auto decoder = Decoder::create(m_readBuffer.span(), { });
-            ASSERT(decoder);
-            if (!decoder)
+            // We have a frame, let's dispatch its message.
+            didReceiveFrame(m_readBuffer.span());
+            if (m_connectionPipe == INVALID_HANDLE_VALUE)
                 return;
-            processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(decoder)));
         }
 
         // Find out the size of the next message in the pipe (if there is one) so that we can read
@@ -227,9 +296,9 @@ void Connection::writeEventHandler()
         ASSERT_NOT_REACHED();
     }
 
-    // The pending write has finished, so we are now done with its encoder. Clearing this member
-    // will allow us to send messages again.
-    m_pendingWriteEncoder = nullptr;
+    // The pending write has finished, so we are now done with its frame. Clearing this will allow us to send messages again.
+    m_pendingWriteFrame = { };
+    m_writeInFlight = false;
 
     // Now that the pending write has finished, we can try to send a new message.
     sendOutgoingMessages();
@@ -263,6 +332,11 @@ void Connection::platformOpen()
         invokeWriteEventHandler();
     });
 
+    // Say who we are first; messages wait for the other side's hello (see platformCanSendOutgoingMessages).
+    m_connectionQueue->dispatch([this, protectedThis = Ref { *this }] {
+        sendHello();
+    });
+
     // Schedule a read.
     invokeReadEventHandler();
 }
@@ -276,7 +350,7 @@ auto Connection::platformCreateOutgoingMessages(UniqueRef<Encoder>&& encoder) ->
 
 bool Connection::platformCanSendOutgoingMessages() const
 {
-    return m_isConnected && !platformHasMessageInFlight();
+    return m_isConnected && m_remoteProcessID && !platformHasMessageInFlight();
 }
 
 auto Connection::platformSendOutgoingMessage(OutgoingMessage& message) -> PlatformSendResult
@@ -290,12 +364,13 @@ bool Connection::platformHasMessageInFlight() const
     // We only allow sending one asynchronous message at a time. If we wanted to send more than one
     // at once, we'd have to use multiple OVERLAPPED structures and hold onto multiple pending
     // MessageEncoders (one of each for each simultaneous asynchronous message).
-    return !!m_pendingWriteEncoder;
+    return m_writeInFlight;
 }
 
 bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
 {
-    ASSERT(!m_pendingWriteEncoder);
+    ASSERT(!m_writeInFlight);
+    ASSERT(m_remoteProcessID);
 
     // Just bail if the handle has been closed.
     if (m_connectionPipe == INVALID_HANDLE_VALUE)
@@ -304,11 +379,60 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
     // We put the message ID last.
     encoder.get() << 0;
 
-    // Write the outgoing message.
+    auto message = encoder->span();
+    auto attachments = encoder->releaseAttachments();
+    Vector<uint8_t> frame;
+    frame.reserveInitialCapacity(message.size() + attachments.size() * sizeof(FrameAttachment) + sizeof(FrameFooter));
+    frame.append(message);
 
-    auto buffer = encoder->span();
-    if (::WriteFile(m_connectionPipe, buffer.data(), buffer.size(), 0, &m_writeListener.state())) {
-        // We successfully sent this message.
+    for (auto& attachment : attachments) {
+        FrameAttachment entry { };
+        HANDLE handle = attachment.leak();
+        auto value = reinterpret_cast<uintptr_t>(handle);
+        if (handle == INVALID_HANDLE_VALUE || !isRealHandleValue(value)) {
+            // Empty. A pseudo-handle never travels: pushed, it would give the receiver a handle to this process.
+            ASSERT(handle == INVALID_HANDLE_VALUE || !handle);
+            entry.transfer = AttachmentTransfer::None;
+        } else if (m_pushesHandles) {
+            HANDLE remoteHandle = nullptr;
+            // DUPLICATE_CLOSE_SOURCE closes this process's copy even if the duplication fails.
+            if (::DuplicateHandle(::GetCurrentProcess(), handle, m_remoteProcess.get(), &remoteHandle, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+                entry.transfer = AttachmentTransfer::Push;
+                entry.value = reinterpret_cast<uintptr_t>(remoteHandle);
+            } else {
+                RELEASE_LOG_ERROR(IPC, "Connection: couldn't hand a handle over to process %lu (%lu)", *m_remoteProcessID, ::GetLastError());
+                entry.transfer = AttachmentTransfer::None;
+            }
+        } else {
+            // The receiver takes it out of this process and closes this copy.
+            entry.transfer = AttachmentTransfer::Pull;
+            entry.value = value;
+        }
+        frame.append(asByteSpan(entry));
+    }
+
+    FrameFooter footer { static_cast<uint32_t>(attachments.size()), ::GetCurrentProcessId(), 0, frameMagic };
+    frame.append(asByteSpan(footer));
+    return writeFrame(WTF::move(frame));
+}
+
+void Connection::sendHello()
+{
+    if (m_connectionPipe == INVALID_HANDLE_VALUE)
+        return;
+    ASSERT(!m_writeInFlight);
+    FrameFooter footer { 0, ::GetCurrentProcessId(), 0, frameMagic };
+    Vector<uint8_t> frame;
+    frame.append(asByteSpan(footer));
+    writeFrame(WTF::move(frame));
+}
+
+bool Connection::writeFrame(Vector<uint8_t>&& frame)
+{
+    // Held until the write completes (writeEventHandler).
+    m_pendingWriteFrame = WTF::move(frame);
+    if (::WriteFile(m_connectionPipe, m_pendingWriteFrame.span().data(), m_pendingWriteFrame.size(), 0, &m_writeListener.state())) {
+        // We successfully sent this frame.
         return true;
     }
 
@@ -325,12 +449,103 @@ bool Connection::sendOutgoingMessage(UniqueRef<Encoder>&& encoder)
         return false;
     }
 
-    // The message will be sent soon. Hold onto the encoder so that it won't be destroyed
-    // before the write completes.
-    m_pendingWriteEncoder = encoder.moveToUniquePtr();
-
-    // We can only send one asynchronous message at a time (see comment in platformHasMessageInFlight).
+    // We can only send one asynchronous frame at a time (see comment in platformHasMessageInFlight).
+    m_writeInFlight = true;
     return false;
+}
+
+void Connection::didReceiveFrame(std::span<const uint8_t> frame)
+{
+    auto invalidFrame = [&](ASCIILiteral reason) {
+        RELEASE_LOG_ERROR(IPC, "Connection: invalid frame from process %lu: %" PUBLIC_LOG_STRING, m_remoteProcessID.value_or(0), reason.characters());
+        connectionDidClose();
+    };
+
+    FrameFooter footer { };
+    if (frame.size() < sizeof(footer))
+        return invalidFrame("too short"_s);
+    memcpySpan(asMutableByteSpan(footer), frame.last(sizeof(footer)));
+    size_t room = frame.size() - sizeof(footer);
+    if (footer.magic != frameMagic || footer.attachmentCount > room / sizeof(FrameAttachment))
+        return invalidFrame("bad footer"_s);
+
+    if (!m_remoteProcessID) {
+        if (!setRemoteProcess(footer.senderProcessID))
+            return invalidFrame("bad sender"_s);
+        // Messages that waited for the hello can go now.
+        sendOutgoingMessages();
+        if (m_connectionPipe == INVALID_HANDLE_VALUE)
+            return;
+    } else if (footer.senderProcessID != *m_remoteProcessID)
+        return invalidFrame("sender changed"_s);
+
+    size_t entriesSize = footer.attachmentCount * sizeof(FrameAttachment);
+    auto message = frame.first(room - entriesSize);
+    if (message.empty()) {
+        // A hello.
+        if (footer.attachmentCount)
+            return invalidFrame("hello with attachments"_s);
+        return;
+    }
+
+    auto attachments = receiveAttachments(frame.subspan(message.size(), entriesSize));
+    if (!attachments)
+        return invalidFrame("bad attachment"_s);
+    auto decoder = Decoder::create(message, WTF::move(*attachments));
+    if (!decoder)
+        return invalidFrame("bad message"_s);
+    processIncomingMessage(makeUniqueRefFromNonNullUniquePtr(WTF::move(decoder)));
+}
+
+bool Connection::setRemoteProcess(DWORD processID)
+{
+    if (!processID)
+        return false;
+    m_remoteProcessID = processID;
+    // Windows refuses PROCESS_DUP_HANDLE towards a more trusted process; then that side pushes handles to this one.
+    if (HANDLE process = ::OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processID))
+        m_remoteProcess = Win32Handle::adopt(process);
+    if (m_remoteProcess) {
+        auto ownLevel = ownIntegrityLevel();
+        auto remoteLevel = integrityLevel(m_remoteProcess.get());
+        m_pushesHandles = ownLevel && remoteLevel && *ownLevel > *remoteLevel;
+    }
+    return true;
+}
+
+std::optional<Vector<Attachment>> Connection::receiveAttachments(std::span<const uint8_t> entries)
+{
+    size_t count = entries.size() / sizeof(FrameAttachment);
+    // Decoder takes attachments from the end, so the first one encoded goes last.
+    Vector<Attachment> attachments(count);
+    for (size_t i = 0; i < count; ++i) {
+        FrameAttachment entry { };
+        memcpySpan(asMutableByteSpan(entry), entries.subspan(i * sizeof(FrameAttachment), sizeof(FrameAttachment)));
+        Win32Handle handle;
+        switch (entry.transfer) {
+        case AttachmentTransfer::None:
+            break;
+        case AttachmentTransfer::Pull: {
+            // From the process at the other end only (it can't name another one).
+            if (!m_remoteProcess || !isRealHandleValue(entry.value))
+                break;
+            HANDLE duplicate = nullptr;
+            if (::DuplicateHandle(m_remoteProcess.get(), reinterpret_cast<HANDLE>(static_cast<uintptr_t>(entry.value)), ::GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE))
+                handle = Win32Handle::adopt(duplicate);
+            break;
+        }
+        case AttachmentTransfer::Push:
+            if (!acceptsPushedHandles())
+                return std::nullopt;
+            if (isRealHandleValue(entry.value))
+                handle = Win32Handle::adopt(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(entry.value)));
+            break;
+        default:
+            return std::nullopt;
+        }
+        attachments[count - i - 1] = WTF::move(handle);
+    }
+    return attachments;
 }
 
 void Connection::EventListener::open(Function<void()>&& handler)
