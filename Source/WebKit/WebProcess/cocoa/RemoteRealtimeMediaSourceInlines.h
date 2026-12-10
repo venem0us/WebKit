@@ -26,7 +26,12 @@
 #pragma once
 
 #include "RemoteRealtimeMediaSource.h"
+#if PLATFORM(COCOA)
 #include "UserMediaCaptureManager.h"
+#else
+// Glass: this folder's UserMediaCaptureManager.h is Cocoa-only; the GStreamer port's is in WebProcess/glib.
+#include "../glib/UserMediaCaptureManager.h"
+#endif
 
 namespace WebKit {
 

@@ -233,8 +233,15 @@ endif ()
 
 # Glass S3: cameras are captured in the GPU process (UserMediaCaptureManagerProxy, until now Cocoa-only).
 if (ENABLE_MEDIA_STREAM AND USE_GSTREAMER)
+    # The web process's stand-ins for those cameras (WebProcess/cocoa's, video only) and their frame receiver.
     list(APPEND WebKit_SOURCES
         GPUProcess/webrtc/UserMediaCaptureManagerProxy.cpp
+
+        WebProcess/cocoa/RemoteRealtimeMediaSource.cpp
+        WebProcess/cocoa/RemoteRealtimeMediaSourceProxy.cpp
+        WebProcess/cocoa/RemoteRealtimeVideoSource.cpp
+
+        WebProcess/glib/RemoteCaptureSampleManager.cpp
     )
     list(APPEND WebKit_MESSAGES_IN_FILES
         GPUProcess/webrtc/UserMediaCaptureManagerProxy

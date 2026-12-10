@@ -38,6 +38,11 @@
 #include <WebCore/RealtimeMediaSourceSettings.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if PLATFORM(WIN) && USE(GSTREAMER)
+#include "../cocoa/RemoteRealtimeVideoSource.h"
+#include <WebCore/MockRealtimeMediaSourceCenter.h>
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -45,12 +50,21 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(UserMediaCaptureManager);
 
 UserMediaCaptureManager::UserMediaCaptureManager(WebProcess& process)
     : m_process(process)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    , m_videoFactory(*this)
+    , m_remoteCaptureSampleManager(*this)
+#endif
 {
     process.addMessageReceiver(Messages::UserMediaCaptureManager::messageReceiverName(), *this);
 }
 
 UserMediaCaptureManager::~UserMediaCaptureManager()
 {
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    if (m_isVideoFactorySet)
+        RealtimeMediaSourceCenter::singleton().unsetVideoCaptureFactory(m_videoFactory);
+    protect(remoteCaptureSampleManager())->stopListeningForIPC();
+#endif
     m_process->removeMessageReceiver(Messages::UserMediaCaptureManager::messageReceiverName());
 }
 
@@ -91,31 +105,72 @@ void UserMediaCaptureManager::getMediaStreamDevices(bool revealIdsAndLabels, Get
     });
 }
 
-#if PLATFORM(WIN)
-// Glass: messages from the GPU process about the cameras it captures. FIXME (Glass S3 M1 item 5): forward them
-// to the web-side stand-in sources once those exist; until then no camera is opened in the GPU process.
-void UserMediaCaptureManager::sourceStopped(RealtimeMediaSourceIdentifier, bool)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+// Glass: cameras captured in the GPU process. Mirrors WebProcess/cocoa/UserMediaCaptureManager.cpp, video only.
+void UserMediaCaptureManager::setupCaptureProcesses(bool shouldCaptureVideoInGPUProcess)
 {
+    if (!shouldCaptureVideoInGPUProcess || m_isVideoFactorySet)
+        return;
+
+    // The mock camera (tests) is then the GPU process's too: it gets mock devices from the UI process.
+    MockRealtimeMediaSourceCenter::singleton().setMockVideoCaptureEnabled(false);
+    RealtimeMediaSourceCenter::singleton().setVideoCaptureFactory(m_videoFactory);
+    m_isVideoFactorySet = true;
 }
 
-void UserMediaCaptureManager::sourceMutedChanged(RealtimeMediaSourceIdentifier, bool, bool)
+void UserMediaCaptureManager::addSource(Ref<RemoteRealtimeVideoSource>&& source)
 {
+    auto identifier = source->identifier();
+    ASSERT(!m_sources.contains(identifier));
+    m_sources.add(identifier, WTF::move(source));
 }
 
-void UserMediaCaptureManager::sourceSettingsChanged(RealtimeMediaSourceIdentifier, RealtimeMediaSourceSettings&&)
+void UserMediaCaptureManager::removeSource(RealtimeMediaSourceIdentifier identifier)
 {
+    ASSERT(m_sources.contains(identifier));
+    m_sources.remove(identifier);
 }
 
-void UserMediaCaptureManager::sourceConfigurationChanged(RealtimeMediaSourceIdentifier, String&&, RealtimeMediaSourceSettings&&, RealtimeMediaSourceCapabilities&&)
+CaptureSourceOrError UserMediaCaptureManager::VideoFactory::createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
 {
+    constexpr bool shouldCaptureInGPUProcess = true;
+    return RemoteRealtimeVideoSource::create(device, constraints, WTF::move(hashSalts), m_manager, shouldCaptureInGPUProcess, pageIdentifier);
 }
 
-void UserMediaCaptureManager::applyConstraintsSucceeded(RealtimeMediaSourceIdentifier, RealtimeMediaSourceSettings&&)
+void UserMediaCaptureManager::sourceStopped(RealtimeMediaSourceIdentifier identifier, bool didFail)
 {
+    if (RefPtr source = m_sources.get(identifier))
+        source->captureStopped(didFail);
 }
 
-void UserMediaCaptureManager::applyConstraintsFailed(RealtimeMediaSourceIdentifier, MediaConstraintType, String&&)
+void UserMediaCaptureManager::sourceMutedChanged(RealtimeMediaSourceIdentifier identifier, bool muted, bool interrupted)
 {
+    if (RefPtr source = m_sources.get(identifier))
+        source->sourceMutedChanged(muted, interrupted);
+}
+
+void UserMediaCaptureManager::sourceSettingsChanged(RealtimeMediaSourceIdentifier identifier, RealtimeMediaSourceSettings&& settings)
+{
+    if (RefPtr source = m_sources.get(identifier))
+        source->setSettings(WTF::move(settings));
+}
+
+void UserMediaCaptureManager::sourceConfigurationChanged(RealtimeMediaSourceIdentifier identifier, String&& persistentID, RealtimeMediaSourceSettings&& settings, RealtimeMediaSourceCapabilities&& capabilities)
+{
+    if (RefPtr source = m_sources.get(identifier))
+        source->configurationChanged(WTF::move(persistentID), WTF::move(settings), WTF::move(capabilities));
+}
+
+void UserMediaCaptureManager::applyConstraintsSucceeded(RealtimeMediaSourceIdentifier identifier, RealtimeMediaSourceSettings&& settings)
+{
+    if (RefPtr source = m_sources.get(identifier))
+        source->applyConstraintsSucceeded(WTF::move(settings));
+}
+
+void UserMediaCaptureManager::applyConstraintsFailed(RealtimeMediaSourceIdentifier identifier, MediaConstraintType invalidConstraint, String&& message)
+{
+    if (RefPtr source = m_sources.get(identifier))
+        source->applyConstraintsFailed(invalidConstraint, WTF::move(message));
 }
 #endif
 

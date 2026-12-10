@@ -26,10 +26,16 @@
 #include "config.h"
 #include "RemoteRealtimeMediaSource.h"
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: also the stand-in for a camera opened in the GPU process on Windows (GStreamer).
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "GPUProcessConnection.h"
+#if PLATFORM(COCOA)
 #include "UserMediaCaptureManager.h"
+#else
+// Glass: this folder's UserMediaCaptureManager.h is Cocoa-only; the GStreamer port's is in WebProcess/glib.
+#include "../glib/UserMediaCaptureManager.h"
+#endif
 #include "WebProcess.h"
 #include <WebCore/MediaConstraints.h>
 
@@ -115,8 +121,10 @@ void RemoteRealtimeMediaSource::applyConstraintsSucceeded(WebCore::RealtimeMedia
 
 void RemoteRealtimeMediaSource::stopProducingData()
 {
+#if PLATFORM(COCOA)
     if (isAudio())
         protect(m_manager->remoteCaptureSampleManager())->audioSourceWillBeStopped(identifier());
+#endif
     m_proxy.stopProducingData();
 }
 

@@ -32,6 +32,11 @@
 #include "WebKeyboardEvent.h"
 #include "WebPageProxyMessages.h"
 #include "WebProcess.h"
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
+#include "UserMediaCaptureManager.h"
+#include "WebPageCreationParameters.h"
+#include "WebPreferencesKeys.h"
+#endif
 #include <WebCore/BackForwardController.h>
 #include <WebCore/Editor.h>
 #include <WebCore/EventHandler.h>
@@ -55,8 +60,14 @@
 namespace WebKit {
 using namespace WebCore;
 
-void WebPage::platformInitialize(const WebPageCreationParameters&)
+void WebPage::platformInitialize(const WebPageCreationParameters& parameters)
 {
+#if ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
+    // Glass: cameras may be captured in the GPU process (as WebPageCocoa.mm sets up); microphones stay here.
+    protect(WebProcess::singleton().userMediaCaptureManager())->setupCaptureProcesses(parameters.store.getBoolValueForKey(WebPreferencesKey::captureVideoInGPUProcessEnabledKey()));
+#else
+    UNUSED_PARAM(parameters);
+#endif
 }
 
 void WebPage::platformReinitializeAccessibilityToken()
