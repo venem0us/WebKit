@@ -640,7 +640,12 @@ bool ensureGStreamerInitialized()
 #endif
     // WARNING: Please note this function can be called from any thread, for instance when creating
     // a WebCodec element from a JS Worker.
+#if OS(WINDOWS)
+    // Glass: the Windows port also captures cameras in the GPU process.
+    RELEASE_ASSERT(isInWebProcess() || isInGPUProcess());
+#else
     RELEASE_ASSERT(isInWebProcess());
+#endif
     static std::once_flag onceFlag;
     static bool isGStreamerInitialized;
     std::call_once(onceFlag, [] {

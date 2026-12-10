@@ -99,7 +99,8 @@
 
 // FIXME: <https://bugs.webkit.org/show_bug.cgi?id=211085>
 // UserMediaCaptureManagerProxy should not be platform specific
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: Windows (GStreamer) uses it for cameras.
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 #include "UserMediaCaptureManagerProxy.h"
 #include "UserMediaCaptureManagerProxyMessages.h"
 #endif
@@ -190,7 +191,7 @@ using namespace WebCore;
 
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(GPUConnectionToWebProcess::NowPlayingCandidate);
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 class GPUProxyForCapture final : public UserMediaCaptureManagerProxy::ConnectionProxy {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(GPUProxyForCapture);
@@ -227,10 +228,13 @@ private:
         }
     }
 
+#if PLATFORM(COCOA)
+    // Elsewhere the base class's default (no attribution needed) applies.
     bool setCaptureAttributionString() final
     {
         return m_process.get()->setCaptureAttributionString();
     }
+#endif
 
 #if ENABLE(APP_PRIVACY_REPORT)
     void setTCCIdentity() final
@@ -261,6 +265,7 @@ private:
 
     void startProducingData(CaptureDevice::DeviceType type, WebCore::PageIdentifier pageIdentifier) final
     {
+#if PLATFORM(COCOA)
         RefPtr process = m_process.get();
         protect(process->gpuProcess())->didApplyCaptureEnvironment(process->webProcessIdentifier(), pageIdentifier);
         if (type == CaptureDevice::DeviceType::Microphone)
@@ -268,6 +273,11 @@ private:
 #if PLATFORM(IOS_FAMILY)
         else if (type == CaptureDevice::DeviceType::Camera)
             providePresentingApplicationPID(pageIdentifier);
+#endif
+#else
+        // Glass: nothing to set up for a camera on Windows.
+        UNUSED_PARAM(type);
+        UNUSED_PARAM(pageIdentifier);
 #endif
     }
 
@@ -433,7 +443,7 @@ void GPUConnectionToWebProcess::didClose(IPC::Connection& connection)
         m_audioSessionProxy = nullptr;
     }
 #endif
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     if (RefPtr userMediaCaptureManagerProxy = std::exchange(m_userMediaCaptureManagerProxy, nullptr))
         userMediaCaptureManagerProxy->close();
 #endif
@@ -550,9 +560,11 @@ bool GPUConnectionToWebProcess::allowsExitUnderMemoryPressure() const
     if (remoteAudioDestinationManager && !remoteAudioDestinationManager->allowsExitUnderMemoryPressure())
         return false;
 #endif
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     if (m_userMediaCaptureManagerProxy && m_userMediaCaptureManagerProxy->hasSourceProxies())
         return false;
+#endif
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     if (m_audioMediaStreamTrackRendererInternalUnitManager && m_audioMediaStreamTrackRendererInternalUnitManager->hasUnits())
         return false;
     if (!m_sampleBufferDisplayLayerManager->allowsExitUnderMemoryPressure())
@@ -617,13 +629,16 @@ RemoteAudioDestinationManager& GPUConnectionToWebProcess::remoteAudioDestination
 }
 #endif
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 UserMediaCaptureManagerProxy& GPUConnectionToWebProcess::userMediaCaptureManagerProxy() LIFETIME_BOUND
 {
     if (!m_userMediaCaptureManagerProxy)
         lazyInitialize(m_userMediaCaptureManagerProxy, UserMediaCaptureManagerProxy::create(makeUniqueRef<GPUProxyForCapture>(*this)));
     return *m_userMediaCaptureManagerProxy;
 }
+#endif
+
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
 
 RemoteAudioMediaStreamTrackRendererInternalUnitManager& GPUConnectionToWebProcess::audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND
 {
@@ -1085,11 +1100,13 @@ bool GPUConnectionToWebProcess::dispatchMessage(IPC::Connection& connection, IPC
     }
 #endif
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     if (decoder.messageReceiverName() == Messages::UserMediaCaptureManagerProxy::messageReceiverName()) {
         protect(userMediaCaptureManagerProxy())->didReceiveMessageFromGPUProcess(connection, decoder);
         return true;
     }
+#endif
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     if (decoder.messageReceiverName() == Messages::RemoteAudioMediaStreamTrackRendererInternalUnitManager::messageReceiverName()) {
         protect(audioMediaStreamTrackRendererInternalUnitManager())->didReceiveMessage(connection, decoder);
         return true;

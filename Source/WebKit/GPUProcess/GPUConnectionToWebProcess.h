@@ -305,8 +305,11 @@ private:
 #if ENABLE(WEB_AUDIO)
     RemoteAudioDestinationManager& remoteAudioDestinationManager() LIFETIME_BOUND;
 #endif
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: Windows (GStreamer) captures cameras in the GPU process too.
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     UserMediaCaptureManagerProxy& userMediaCaptureManagerProxy() LIFETIME_BOUND;
+#endif
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     RemoteAudioMediaStreamTrackRendererInternalUnitManager& audioMediaStreamTrackRendererInternalUnitManager() LIFETIME_BOUND;
 #endif
 
@@ -403,8 +406,10 @@ private:
     const LazyUniqueRef<GPUConnectionToWebProcess, VideoReceiverEndpointManager> m_videoReceiverEndpointManager;
 #endif
     PAL::SessionID m_sessionID;
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     RefPtr<UserMediaCaptureManagerProxy> m_userMediaCaptureManagerProxy;
+#endif
+#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     const std::unique_ptr<RemoteAudioMediaStreamTrackRendererInternalUnitManager> m_audioMediaStreamTrackRendererInternalUnitManager;
     bool m_isLastToCaptureAudio { false };
 

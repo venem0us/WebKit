@@ -231,6 +231,16 @@ if (ENABLE_MEDIA_STREAM)
     )
 endif ()
 
+# Glass S3: cameras are captured in the GPU process (UserMediaCaptureManagerProxy, until now Cocoa-only).
+if (ENABLE_MEDIA_STREAM AND USE_GSTREAMER)
+    list(APPEND WebKit_SOURCES
+        GPUProcess/webrtc/UserMediaCaptureManagerProxy.cpp
+    )
+    list(APPEND WebKit_MESSAGES_IN_FILES
+        GPUProcess/webrtc/UserMediaCaptureManagerProxy
+    )
+endif ()
+
 # Glass M0: network-process side of WebRTC, as in SourcesGTK.txt.
 if (USE_LIBWEBRTC)
     list(APPEND WebKit_SOURCES

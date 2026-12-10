@@ -31,6 +31,16 @@
 messages -> UserMediaCaptureManager {
     ValidateUserMediaRequestConstraints(struct WebCore::MediaStreamRequest request, struct WebCore::MediaDeviceHashSalts mediaDeviceIdentifierHashSalts) -> (std::expected<WebCore::RealtimeMediaSourceCenter::ValidDevices, WebCore::MediaConstraintType> result)
     GetMediaStreamDevices(bool revealIdsAndLabels) -> (Vector<WebCore::CaptureDeviceWithCapabilities> devices)
+
+#if PLATFORM(WIN)
+    // Glass: from the GPU process, which captures cameras on Windows. Same messages as WebProcess/cocoa.
+    SourceStopped(WebCore::RealtimeMediaSourceIdentifier id, bool didFail)
+    SourceMutedChanged(WebCore::RealtimeMediaSourceIdentifier id, bool muted, bool interrupted)
+    SourceSettingsChanged(WebCore::RealtimeMediaSourceIdentifier id, WebCore::RealtimeMediaSourceSettings settings)
+    SourceConfigurationChanged(WebCore::RealtimeMediaSourceIdentifier id, String persistentID, WebCore::RealtimeMediaSourceSettings settings, WebCore::RealtimeMediaSourceCapabilities capabilities)
+    ApplyConstraintsSucceeded(WebCore::RealtimeMediaSourceIdentifier id, WebCore::RealtimeMediaSourceSettings settings)
+    ApplyConstraintsFailed(WebCore::RealtimeMediaSourceIdentifier id, enum:uint8_t WebCore::MediaConstraintType invalidConstraint, String message)
+#endif
 }
 
 #endif
