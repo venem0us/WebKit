@@ -486,6 +486,10 @@
     [NotSentFromWebContent] MessageParam VisitedLinkTableController.SetVisitedLinkTable handle
     [NotSentFromWebContent] MessageParam WebSWClientConnection.SetSWOriginTableSharedMemory handle
     [NotSentFromWebContent] MessageParam RemoteVideoFrameObjectHeapProxyProcessor.SetSharedVideoFrameMemory storageHandle
+
+    # GStreamer port on Windows: a read-only copy of one camera frame, sent from the GPU process to the web
+    # process, which checks every plane against the mapped size before wrapping it.
+    [NotSentFromWebContent] MessageParam RemoteCaptureSampleManager.VideoFrameAvailableGStreamer frameData
     [DebugOnly] MessageParam WebPasteboardProxy.TestIPCSharedMemory handle
 }
 
