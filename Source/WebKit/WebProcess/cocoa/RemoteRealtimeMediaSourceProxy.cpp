@@ -26,18 +26,26 @@
 #include "config.h"
 #include "RemoteRealtimeMediaSourceProxy.h"
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: also the stand-in for a camera opened in the GPU process on Windows (GStreamer).
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "GPUProcessConnection.h"
+#if PLATFORM(COCOA)
 #include "SharedCARingBuffer.h"
+#include <WebCore/WebAudioBufferList.h>
+#endif
+#if PLATFORM(COCOA)
 #include "UserMediaCaptureManager.h"
+#else
+// Glass: this folder's UserMediaCaptureManager.h is Cocoa-only; the GStreamer port's is in WebProcess/glib.
+#include "../glib/UserMediaCaptureManager.h"
+#endif
 #include "UserMediaCaptureManagerMessages.h"
 #include "UserMediaCaptureManagerProxyMessages.h"
 #include "WebProcess.h"
 #include <WebCore/MediaConstraints.h>
 #include <WebCore/RealtimeMediaSource.h>
 #include <WebCore/RealtimeMediaSourceCenter.h>
-#include <WebCore/WebAudioBufferList.h>
 #include <wtf/NativePromise.h>
 
 namespace WebKit {

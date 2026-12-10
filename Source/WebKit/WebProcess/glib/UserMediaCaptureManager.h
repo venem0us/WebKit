@@ -35,6 +35,13 @@
 #include <wtf/CompletionHandler.h>
 #include <wtf/TZoneMalloc.h>
 
+#if PLATFORM(WIN) && USE(GSTREAMER)
+#include "RemoteCaptureSampleManager.h"
+#include <WebCore/CaptureDeviceManager.h>
+#include <WebCore/RealtimeMediaSourceFactory.h>
+#include <wtf/HashMap.h>
+#endif
+
 namespace IPC {
 class Encoder;
 template<> struct ArgumentCoder<WebCore::RealtimeMediaSourceCenter::ValidDevices> {
@@ -55,10 +62,20 @@ enum class MediaConstraintType : uint8_t;
 namespace WebKit {
 
 class WebProcess;
+#if PLATFORM(WIN) && USE(GSTREAMER)
+class RemoteRealtimeVideoSource;
+#endif
 
-class UserMediaCaptureManager : public WebProcessSupplement, public IPC::MessageReceiver {
+class UserMediaCaptureManager : public WebProcessSupplement, public IPC::MessageReceiver
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    , public CanMakeCheckedPtr<UserMediaCaptureManager>
+#endif
+{
     WTF_MAKE_TZONE_ALLOCATED(UserMediaCaptureManager);
     WTF_MAKE_NONCOPYABLE(UserMediaCaptureManager);
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(UserMediaCaptureManager);
+#endif
 public:
     explicit UserMediaCaptureManager(WebProcess&);
     ~UserMediaCaptureManager();
@@ -68,12 +85,43 @@ public:
 
     static ASCIILiteral supplementName() { return "UserMediaCaptureManager"_s; }
 
-#if PLATFORM(WIN)
-    // Glass: messages about cameras captured in the GPU process arrive on the GPU process connection.
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    // Glass: cameras can be captured in the GPU process (CaptureVideoInGPUProcessEnabled). Then this registers a
+    // camera factory whose sources are stand-ins (RemoteRealtimeVideoSource, from WebProcess/cocoa) for the GPU
+    // process's, as WebProcess/cocoa/UserMediaCaptureManager does. Microphones stay in this process.
+    void setupCaptureProcesses(bool shouldCaptureVideoInGPUProcess);
+
+    // Messages about those cameras arrive on the GPU process connection.
     void didReceiveMessageFromGPUProcess(IPC::Connection& connection, IPC::Decoder& decoder) { didReceiveMessage(connection, decoder); }
+
+    void addSource(Ref<RemoteRealtimeVideoSource>&&);
+    void removeSource(WebCore::RealtimeMediaSourceIdentifier);
+
+    RemoteCaptureSampleManager& remoteCaptureSampleManager() LIFETIME_BOUND { return m_remoteCaptureSampleManager; }
+    bool shouldUseGPUProcessRemoteFrames() const { return false; }
 #endif
 
 private:
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    class VideoFactory : public WebCore::VideoCaptureFactory {
+    public:
+        explicit VideoFactory(UserMediaCaptureManager& manager) : m_manager(manager) { }
+
+    private:
+        WebCore::CaptureSourceOrError createVideoCaptureSource(const WebCore::CaptureDevice&, WebCore::MediaDeviceHashSalts&&, const WebCore::MediaConstraints*, std::optional<WebCore::PageIdentifier>) final;
+        WebCore::CaptureDeviceManager& videoCaptureDeviceManager() final { return m_manager->m_noOpCaptureDeviceManager; }
+
+        const CheckedRef<UserMediaCaptureManager> m_manager;
+    };
+
+    // The GPU process lists the devices (GPUProcess::getMediaStreamDevices), so this one lists none.
+    class NoOpCaptureDeviceManager : public WebCore::CaptureDeviceManager {
+    private:
+        const Vector<WebCore::CaptureDevice>& captureDevices() final { return m_emptyDevices; }
+        Vector<WebCore::CaptureDevice> m_emptyDevices;
+    };
+#endif
+
     // IPC::MessageReceiver
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&) final;
 
@@ -83,7 +131,8 @@ private:
     using GetMediaStreamDevicesCallback = CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>;
     void getMediaStreamDevices(bool revealIdsAndLabels, GetMediaStreamDevicesCallback&&);
 
-#if PLATFORM(WIN)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    // Messages::UserMediaCaptureManager from the GPU process.
     void sourceStopped(WebCore::RealtimeMediaSourceIdentifier, bool didFail);
     void sourceMutedChanged(WebCore::RealtimeMediaSourceIdentifier, bool muted, bool interrupted);
     void sourceSettingsChanged(WebCore::RealtimeMediaSourceIdentifier, WebCore::RealtimeMediaSourceSettings&&);
@@ -93,6 +142,13 @@ private:
 #endif
 
     const CheckedRef<WebProcess> m_process;
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeVideoSource>> m_sources;
+    NoOpCaptureDeviceManager m_noOpCaptureDeviceManager;
+    VideoFactory m_videoFactory;
+    RemoteCaptureSampleManager m_remoteCaptureSampleManager;
+    bool m_isVideoFactorySet { false };
+#endif
 };
 
 } // namespace WebKit

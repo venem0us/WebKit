@@ -25,7 +25,8 @@
 
 #pragma once
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: also the stand-in for a camera opened in the GPU process on Windows (GStreamer).
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include <WebCore/RealtimeMediaSource.h>
 #include <wtf/Deque.h>
