@@ -30,6 +30,8 @@
 #include "WebProcess.h"
 #include "GlassCrashDumps.h"
 #include <objbase.h>
+#include <stdlib.h>
+#include <string>
 
 #if USE(SKIA_OPENTYPE_SVG)
 WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
@@ -53,8 +55,27 @@ public:
     }
 };
 
+// Glass: the embedder can give web processes their own folders (a web process at low integrity can't write the usual
+// ones): GLASS_WEB_TEMP for temporary files (GStreamer's media disk cache, through GLib's TEMP) and GLASS_WEB_CRASH_DIR
+// for crash dumps. Applied before anything reads them; _wputenv_s sets both the C runtime's and Windows' copy.
+static void useWebProcessFolders()
+{
+    if (const wchar_t* temp = _wgetenv(L"GLASS_WEB_TEMP"); temp && *temp) {
+        std::wstring folder { temp };
+        _wputenv_s(L"TEMP", folder.c_str());
+        _wputenv_s(L"TMP", folder.c_str());
+        _wputenv_s(L"TMPDIR", folder.c_str());
+    }
+    if (const wchar_t* crashes = _wgetenv(L"GLASS_WEB_CRASH_DIR"); crashes && *crashes) {
+        std::wstring folder { crashes };
+        _wputenv_s(L"GLASS_CRASH_DIR", folder.c_str());
+    }
+}
+
 int WebProcessMain(int argc, char** argv)
 {
+    useWebProcessFolders();
+
     // WebProcess uses DirectX
     HRESULT hr = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     RELEASE_ASSERT(SUCCEEDED(hr));
