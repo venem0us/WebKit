@@ -211,6 +211,8 @@ if (ENABLE_MEDIA_STREAM AND USE_GSTREAMER)
     )
     list(APPEND WebKit_MESSAGES_IN_FILES
         GPUProcess/webrtc/UserMediaCaptureManagerProxy
+
+        WebProcess/glib/RemoteCaptureSampleManager
     )
 endif ()
 
