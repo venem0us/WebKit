@@ -21,7 +21,13 @@
 
 #include "UserMediaCaptureManagerMessages.h"
 #include "WebPageProxy.h"
+#include "WebPreferences.h"
+#include "WebProcessPool.h"
 #include "WebProcessProxy.h"
+
+#if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(GPU_PROCESS)
+#include "GPUProcessProxy.h"
+#endif
 #include <WebCore/CaptureDeviceWithCapabilities.h>
 #include <WebCore/ContextDestructionObserverInlines.h>
 #include <WebCore/MediaConstraintType.h>
@@ -37,13 +43,36 @@ template<> struct ArgumentCoder<WebCore::RealtimeMediaSourceCenter::ValidDevices
 namespace WebKit {
 using namespace WebCore;
 
+#if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(GPU_PROCESS)
+// Glass: when the GPU process opens cameras, it also lists the devices and checks constraints, so that the web process
+// (which may run at low integrity and see fewer devices) has no part in it.
+static RefPtr<GPUProcessProxy> gpuProcessForCapture(WebPageProxy& page)
+{
+    if (!page.preferences().captureVideoInGPUProcessEnabled())
+        return nullptr;
+    return &protect(page.legacyMainFrameProcess().processPool())->ensureGPUProcess();
+}
+#endif
+
 void UserMediaPermissionRequestManagerProxy::validateUserMediaRequestConstraints(RealtimeMediaSourceCenter::ValidateHandler&& validateHandler, WebCore::MediaDeviceHashSalts&& deviceIDHashSalts)
 {
+#if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(GPU_PROCESS)
+    if (RefPtr gpuProcess = gpuProcessForCapture(*m_page)) {
+        gpuProcess->validateUserMediaRequestConstraints(m_currentUserMediaRequest->userRequest(), WTF::move(deviceIDHashSalts), WTF::move(validateHandler));
+        return;
+    }
+#endif
     protect(m_page->legacyMainFrameProcess().connection())->sendWithAsyncReply(Messages::UserMediaCaptureManager::ValidateUserMediaRequestConstraints(m_currentUserMediaRequest->userRequest(), WTF::move(deviceIDHashSalts)), WTF::move(validateHandler));
 }
 
 void UserMediaPermissionRequestManagerProxy::platformGetMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<CaptureDeviceWithCapabilities>&&)>&& completionHandler)
 {
+#if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(GPU_PROCESS)
+    if (RefPtr gpuProcess = gpuProcessForCapture(*m_page)) {
+        gpuProcess->getMediaStreamDevices(revealIdsAndLabels, WTF::move(completionHandler));
+        return;
+    }
+#endif
     protect(m_page->legacyMainFrameProcess().connection())->sendWithAsyncReply(Messages::UserMediaCaptureManager::GetMediaStreamDevices(revealIdsAndLabels), WTF::move(completionHandler));
 }
 
