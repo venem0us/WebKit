@@ -30,6 +30,12 @@
 // process there, so the audio ring buffer, audio session, TCC and IOSurface parts below stay Cocoa-only.
 #if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
+#if !PLATFORM(COCOA)
+// The GLib UserMediaCaptureManager messages use RealtimeMediaSourceCenter::ValidDevices, and the generated
+// header doesn't include it. This file is built on its own on Windows, outside the unified sources.
+#include <WebCore/RealtimeMediaSourceCenter.h>
+#endif
+
 #include "Connection.h"
 #include "Logging.h"
 #include "RemoteVideoFrameObjectHeap.h"
