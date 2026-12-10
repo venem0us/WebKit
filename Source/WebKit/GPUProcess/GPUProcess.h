@@ -64,6 +64,16 @@
 #include "WCSharedSceneContextHolder.h"
 #endif
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include <WebCore/RealtimeMediaSourceCenter.h>
+
+namespace WebCore {
+struct CaptureDeviceWithCapabilities;
+struct MediaDeviceHashSalts;
+struct MediaStreamRequest;
+}
+#endif
+
 #if HAVE(SCREEN_CAPTURE_KIT)
 #include "TabCaptureWindowConsumerIdentifier.h"
 #include "TabCaptureWindowIdentifier.h"
@@ -283,6 +293,10 @@ private:
 #if PLATFORM(COCOA)
     void startCapturePreview(std::optional<WebCore::CaptureDevice>&& videoDevice, std::optional<WebCore::CaptureDevice>&& audioDevice, WebCore::PageIdentifier, WebCore::IntSize previewSize, WebCore::IntDegrees orientation, Vector<SandboxExtension::Handle>&&, String&& applicationBundleIdentifier, WebCore::SecurityOriginData&&, CompletionHandler<void(WebCore::HostingContext)>&&);
     void stopCapturePreview(WebCore::PageIdentifier, CompletionHandler<void()>&&);
+#endif
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    void getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
+    void validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest&, WebCore::MediaDeviceHashSalts&&, WebCore::RealtimeMediaSourceCenter::ValidateHandler&&);
 #endif
     void addMockMediaDevice(const WebCore::MockMediaDevice&);
     void clearMockMediaDevices();

@@ -62,6 +62,13 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/TranslatedProcess.h>
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include <WebCore/CaptureDeviceWithCapabilities.h>
+#include <WebCore/MediaConstraintType.h>
+#include <WebCore/MediaDeviceHashSalts.h>
+#include <WebCore/MediaStreamRequest.h>
+#endif
+
 #if PLATFORM(IOS_FAMILY)
 #include <wtf/spi/darwin/XPCSPI.h>
 #endif
@@ -258,6 +265,18 @@ GPUProcessProxy::GPUProcessProxy()
 GPUProcessProxy::~GPUProcessProxy() = default;
 
 #if ENABLE(MEDIA_STREAM)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+void GPUProcessProxy::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
+{
+    sendWithAsyncReply(Messages::GPUProcess::GetMediaStreamDevices { revealIdsAndLabels }, WTF::move(completionHandler));
+}
+
+void GPUProcessProxy::validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest& request, WebCore::MediaDeviceHashSalts&& deviceIdentifierHashSalts, WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler)
+{
+    sendWithAsyncReply(Messages::GPUProcess::ValidateUserMediaRequestConstraints { request, WTF::move(deviceIdentifierHashSalts) }, WTF::move(validateHandler));
+}
+#endif
+
 void GPUProcessProxy::setUseMockCaptureDevices(bool value)
 {
     if (value == m_useMockCaptureDevices)

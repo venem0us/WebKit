@@ -56,6 +56,16 @@
 #include <CoreGraphics/CGDisplayConfiguration.h>
 #endif
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include <WebCore/RealtimeMediaSourceCenter.h>
+
+namespace WebCore {
+struct CaptureDeviceWithCapabilities;
+struct MediaDeviceHashSalts;
+struct MediaStreamRequest;
+}
+#endif
+
 namespace WebCore {
 class CaptureDevice;
 class SecurityOriginData;
@@ -117,6 +127,11 @@ public:
     void updateProcessAssertion();
 
 #if ENABLE(MEDIA_STREAM)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    // Glass: the GPU process opens cameras on Windows, so it lists capture devices and checks constraints too.
+    void getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&&);
+    void validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest&, WebCore::MediaDeviceHashSalts&&, WebCore::RealtimeMediaSourceCenter::ValidateHandler&&);
+#endif
     void setUseMockCaptureDevices(bool);
     void enableMicrophoneMuteStatusAPI();
     void setOrientationForMediaCapture(WebCore::IntDegrees);

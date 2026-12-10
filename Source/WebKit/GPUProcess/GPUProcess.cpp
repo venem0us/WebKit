@@ -75,6 +75,14 @@
 #include <WebCore/MockRealtimeMediaSourceCenter.h>
 #endif
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include <WebCore/CaptureDeviceWithCapabilities.h>
+#include <WebCore/MediaConstraintType.h>
+#include <WebCore/MediaDeviceHashSalts.h>
+#include <WebCore/MediaStreamRequest.h>
+#include <WebCore/RealtimeMediaSourceCenter.h>
+#endif
+
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
 #include "CapturePreviewManager.h"
 #include <WebCore/RealtimeMediaSourceCenter.h>
@@ -1117,6 +1125,36 @@ void GPUProcess::setShouldListenToVoiceActivity(bool shouldListen)
     });
 #endif
 }
+
+#if PLATFORM(WIN) && USE(GSTREAMER)
+// Glass: same as WebProcess/glib/UserMediaCaptureManager, which answers these in the web process on the GLib ports.
+void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
+{
+    RealtimeMediaSourceCenter::singleton().getMediaStreamDevices([completionHandler = WTF::move(completionHandler), revealIdsAndLabels](auto&& devices) mutable {
+        auto devicesWithCapabilities = WTF::compactMap(devices, [&](auto& device) -> std::optional<CaptureDeviceWithCapabilities> {
+            RealtimeMediaSourceCapabilities deviceCapabilities;
+
+            if (device.isInputDevice()) {
+                auto capabilities = RealtimeMediaSourceCenter::singleton().getCapabilities(device);
+                if (!capabilities)
+                    return std::nullopt;
+
+                if (revealIdsAndLabels)
+                    deviceCapabilities = *capabilities;
+            }
+
+            return CaptureDeviceWithCapabilities { WTF::move(device), WTF::move(deviceCapabilities) };
+        });
+
+        completionHandler(WTF::move(devicesWithCapabilities));
+    });
+}
+
+void GPUProcess::validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest& request, WebCore::MediaDeviceHashSalts&& deviceIdentifierHashSalts, WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler)
+{
+    RealtimeMediaSourceCenter::singleton().validateRequestConstraints(WTF::move(validateHandler), request, WTF::move(deviceIdentifierHashSalts));
+}
+#endif
 #endif // ENABLE(MEDIA_STREAM)
 
 #if HAVE(SCREEN_CAPTURE_KIT)

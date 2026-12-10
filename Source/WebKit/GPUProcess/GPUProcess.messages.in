@@ -64,6 +64,12 @@ messages -> GPUProcess : AuxiliaryProcess {
     StartCapturePreview(std::optional<WebCore::CaptureDevice> videoDevice, std::optional<WebCore::CaptureDevice> audioDevice, WebCore::PageIdentifier pageIdentifier, WebCore::IntSize previewSize, WebCore::IntDegrees orientation, Vector<WebKit::SandboxExtensionHandle> sandboxExtensions, String applicationBundleIdentifier, WebCore::SecurityOriginData origin) -> (struct WebCore::HostingContext hostingContext)
     StopCapturePreview(WebCore::PageIdentifier pageIdentifier) -> ()
 #endif
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    // Glass: the GPU process opens cameras on Windows, so it also lists the capture devices and checks a request's
+    // constraints against them (the GLib ports ask the web process).
+    GetMediaStreamDevices(bool revealIdsAndLabels) -> (Vector<WebCore::CaptureDeviceWithCapabilities> devices)
+    ValidateUserMediaRequestConstraints(struct WebCore::MediaStreamRequest request, struct WebCore::MediaDeviceHashSalts mediaDeviceIdentifierHashSalts) -> (std::expected<WebCore::RealtimeMediaSourceCenter::ValidDevices, WebCore::MediaConstraintType> result)
+#endif
 #endif
 #if PLATFORM(MAC)
     SetScreenProperties(struct WebCore::ScreenProperties screenProperties)
