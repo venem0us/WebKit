@@ -31,8 +31,11 @@
 #include "UserMediaCaptureManagerMessages.h"
 #include "WebProcess.h"
 #include <WebCore/CaptureDeviceWithCapabilities.h>
+#include <WebCore/MediaConstraintType.h>
 #include <WebCore/MediaDeviceHashSalts.h>
 #include <WebCore/MediaStreamRequest.h>
+#include <WebCore/RealtimeMediaSourceCapabilities.h>
+#include <WebCore/RealtimeMediaSourceSettings.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace WebKit {
@@ -87,6 +90,34 @@ void UserMediaCaptureManager::getMediaStreamDevices(bool revealIdsAndLabels, Get
         completionHandler(WTF::move(devicesWithCapabilities));
     });
 }
+
+#if PLATFORM(WIN)
+// Glass: messages from the GPU process about the cameras it captures. FIXME (Glass S3 M1 item 5): forward them
+// to the web-side stand-in sources once those exist; until then no camera is opened in the GPU process.
+void UserMediaCaptureManager::sourceStopped(RealtimeMediaSourceIdentifier, bool)
+{
+}
+
+void UserMediaCaptureManager::sourceMutedChanged(RealtimeMediaSourceIdentifier, bool, bool)
+{
+}
+
+void UserMediaCaptureManager::sourceSettingsChanged(RealtimeMediaSourceIdentifier, RealtimeMediaSourceSettings&&)
+{
+}
+
+void UserMediaCaptureManager::sourceConfigurationChanged(RealtimeMediaSourceIdentifier, String&&, RealtimeMediaSourceSettings&&, RealtimeMediaSourceCapabilities&&)
+{
+}
+
+void UserMediaCaptureManager::applyConstraintsSucceeded(RealtimeMediaSourceIdentifier, RealtimeMediaSourceSettings&&)
+{
+}
+
+void UserMediaCaptureManager::applyConstraintsFailed(RealtimeMediaSourceIdentifier, MediaConstraintType, String&&)
+{
+}
+#endif
 
 } // namespace WebKit
 

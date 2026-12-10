@@ -26,32 +26,37 @@
 #include "config.h"
 #include "UserMediaCaptureManagerProxy.h"
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: the GStreamer port on Windows also captures cameras in the GPU process. Microphones stay in the web
+// process there, so the audio ring buffer, audio session, TCC and IOSurface parts below stay Cocoa-only.
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
 #include "Logging.h"
-#include "RemoteCaptureSampleManagerMessages.h"
 #include "RemoteVideoFrameObjectHeap.h"
 #include "RemoteVideoFrameProxyProperties.h"
-#include "SharedCARingBuffer.h"
 #include "SharedPreferencesForWebProcess.h"
 #include "UserMediaCaptureManagerMessages.h"
 #include "UserMediaCaptureManagerProxyMessages.h"
-#include <WebCore/AudioSession.h>
-#include <WebCore/AudioUtilities.h>
-#include <WebCore/CARingBuffer.h>
-#include <WebCore/ImageRotationSessionVT.h>
 #include <WebCore/MediaConstraints.h>
 #include <WebCore/PlatformMediaSessionManager.h>
 #include <WebCore/RealtimeMediaSourceCenter.h>
-#include <WebCore/VideoFrameCV.h>
-#include <WebCore/WebAudioBufferList.h>
 #include <wtf/Borrow.h>
 #include <wtf/NativePromise.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/UniqueRef.h>
 #include <wtf/WeakPtr.h>
+
+#if PLATFORM(COCOA)
+#include "RemoteCaptureSampleManagerMessages.h"
+#include "SharedCARingBuffer.h"
+#include <WebCore/AudioSession.h>
+#include <WebCore/AudioUtilities.h>
+#include <WebCore/CARingBuffer.h>
+#include <WebCore/ImageRotationSessionVT.h>
+#include <WebCore/VideoFrameCV.h>
+#include <WebCore/WebAudioBufferList.h>
 #include <wtf/cocoa/Entitlements.h>
+#endif
 
 #define MESSAGE_CHECK(assertion) MESSAGE_CHECK_BASE(assertion, m_connectionProxy->connection())
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, m_connectionProxy->connection(), completion)
@@ -127,6 +132,7 @@ public:
     NODELETE bool isUsingSource(const RealtimeMediaSource& source) const { return m_source.ptr() == &source; }
     NODELETE RealtimeMediaSource& source() LIFETIME_BOUND { return m_source; }
 
+#if PLATFORM(COCOA)
     void audioUnitWillStart() final
     {
 #if PLATFORM(IOS_FAMILY)
@@ -139,6 +145,7 @@ public:
         session->setCategory(AudioSession::CategoryType::PlayAndRecord, AudioSession::Mode::VideoChat, RouteSharingPolicy::Default);
         session->tryToSetActive(true)->whenSettled(RunLoop::mainSingleton(), [](auto&&) { });
     }
+#endif
 
     void start()
     {
@@ -151,10 +158,12 @@ public:
         m_isStopped = false;
         m_source->start();
 
+#if PLATFORM(COCOA)
         if (m_source->type() == RealtimeMediaSource::Type::Audio) {
             if (auto* description = m_source->audioStreamDescription())
                 prepareAudioDescription(*description);
         }
+#endif
 
         observeMedia();
     }
@@ -342,7 +351,9 @@ private:
         , m_videoFrameObjectHeap(WTF::move(videoFrameObjectHeap))
     {
         m_source->addObserver(*this);
+#if PLATFORM(COCOA)
         m_source->setCanUseIOSurface();
+#endif
     }
 
     // CheckedPtr interface
@@ -382,6 +393,7 @@ private:
         m_connection->send(Messages::UserMediaCaptureManager::SourceConfigurationChanged(m_id, source->persistentID(), settings(), source->capabilities()), 0);
     }
 
+#if PLATFORM(COCOA)
     void prepareAudioDescription(const AudioStreamDescription& description)
     {
         m_captureSemaphore = makeUnique<IPC::Semaphore>();
@@ -426,12 +438,17 @@ private:
         for (unsigned i = 0; i < signalCount; ++i)
             m_captureSemaphore->signal();
     }
+#else
+    // Microphones are never opened in the GPU process on this port (see createMediaSourceForCaptureDeviceWithConstraints).
+    void audioSamplesAvailable(const MediaTime&, const PlatformAudioData&, const AudioStreamDescription&, size_t) final { }
+#endif
 
     void videoFrameAvailable(VideoFrame& frame, VideoFrameTimeMetadata metadata) final
     {
         if (m_resourceOwner)
             frame.setOwnershipIdentity(m_resourceOwner);
 
+#if PLATFORM(COCOA)
         if (!m_videoFrameObjectHeap) {
             m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailableCV(m_id, frame.pixelBuffer(), frame.rotation(), frame.isMirrored(), frame.presentationTime(), metadata), 0);
             return;
@@ -440,6 +457,11 @@ private:
         auto properties = remoteVideoFrameProxyProperties(frame);
         auto reference = m_videoFrameObjectHeap->add(frame);
         m_connection->send(Messages::RemoteCaptureSampleManager::VideoFrameAvailable(m_id, reference, properties, metadata), 0);
+#else
+        // FIXME (Glass S3 M1 item 6): send the frame's planes through shared memory to the web process.
+        UNUSED_PARAM(frame);
+        UNUSED_PARAM(metadata);
+#endif
     }
 
     bool preventSourceFromEnding()
@@ -457,6 +479,7 @@ private:
     const Ref<IPC::Connection> m_connection;
     ProcessIdentity m_resourceOwner;
     const Ref<RealtimeMediaSource> m_source;
+#if PLATFORM(COCOA)
     std::unique_ptr<ProducerSharedCARingBuffer> m_ringBuffer;
     std::optional<CAAudioStreamDescription> m_description;
     const std::unique_ptr<ImageRotationSessionVT> m_rotationSession;
@@ -466,6 +489,7 @@ private:
     int64_t m_remainingFrameCount { 0 };
     size_t m_frameChunkSize { 0 };
     MediaTime m_startTime;
+#endif
     const RefPtr<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;
 #if PLATFORM(IOS_FAMILY)
     Function<void()> m_providePresentingApplicationPIDFunction;
@@ -575,6 +599,15 @@ void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstrai
         completionHandler({ "Request is not allowed"_s, WebCore::MediaAccessDenialReason::PermissionDenied }, { }, { });
         return;
     }
+
+#if !PLATFORM(COCOA)
+    // Glass: only cameras are opened here on Windows. Microphones (and display capture) stay in the web process,
+    // and there is no audio transport back to it, so refuse anything else a web process asks for.
+    if (device.type() != WebCore::CaptureDevice::DeviceType::Camera) {
+        completionHandler({ "Request is not allowed"_s, WebCore::MediaAccessDenialReason::PermissionDenied }, { }, { });
+        return;
+    }
+#endif
 
     auto* constraints = mediaConstraints.isValid ? &mediaConstraints : nullptr;
 

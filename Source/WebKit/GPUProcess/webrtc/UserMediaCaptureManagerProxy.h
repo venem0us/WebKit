@@ -25,20 +25,29 @@
 
 #pragma once
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: the GStreamer port on Windows also captures cameras in the GPU process.
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
 #include "MessageReceiver.h"
 #include "RemoteVideoFrameObjectHeap.h"
+#include "SharedPreferencesForWebProcess.h"
+#if PLATFORM(COCOA)
 #include "UserMediaCaptureManager.h"
+#endif
 #include <WebCore/CaptureDevice.h>
 #include <WebCore/IntDegrees.h>
 #include <WebCore/OrientationNotifier.h>
 #include <WebCore/ProcessIdentity.h>
 #include <WebCore/RealtimeMediaSource.h>
 #include <WebCore/RealtimeMediaSourceIdentifier.h>
+#if PLATFORM(COCOA)
 #include <pal/spi/cocoa/TCCSPI.h>
+#endif
+#include <wtf/HashMap.h>
+#include <wtf/NativePromise.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeWeakHashSet.h>
 #include <wtf/UniqueRef.h>
 
 namespace WebKit {
