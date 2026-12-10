@@ -63,6 +63,7 @@
 #include <wtf/TranslatedProcess.h>
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+#include "RealtimeMediaSourceCenterValidDevicesCoder.h"
 #include <WebCore/CaptureDeviceWithCapabilities.h>
 #include <WebCore/MediaConstraintType.h>
 #include <WebCore/MediaDeviceHashSalts.h>

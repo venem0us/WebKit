@@ -37,6 +37,7 @@
 #include <gst/video/video.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/text/StringView.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -146,7 +147,7 @@ void RemoteCaptureSampleManager::videoFrameAvailableGStreamer(RealtimeMediaSourc
     if (!memory)
         return;
 
-    auto gstCaps = adoptGRef(gst_caps_from_string(caps.utf8().data()));
+    auto gstCaps = adoptGRef(gst_caps_from_string(makeLossyASCIICString(caps).data()));
     GstVideoInfo info;
     if (!gstCaps || !gst_video_info_from_caps(&info, gstCaps.get()) || !planesFitInFrameData(info, planeOffsets, planeStrides, memory->size())) {
         RELEASE_LOG_ERROR(WebRTC, "Dropping a camera frame with an unusable layout for source %llu", identifier.toUInt64());

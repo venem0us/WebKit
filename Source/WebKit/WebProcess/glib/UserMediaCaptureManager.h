@@ -28,6 +28,7 @@
 #if USE(GLIB) && ENABLE(MEDIA_STREAM)
 
 #include "MessageReceiver.h"
+#include "RealtimeMediaSourceCenterValidDevicesCoder.h"
 #include "WebProcessSupplement.h"
 #include <WebCore/RealtimeMediaSourceCenter.h>
 #include <WebCore/RealtimeMediaSourceIdentifier.h>
@@ -41,14 +42,6 @@
 #include <WebCore/RealtimeMediaSourceFactory.h>
 #include <wtf/HashMap.h>
 #endif
-
-namespace IPC {
-class Encoder;
-template<> struct ArgumentCoder<WebCore::RealtimeMediaSourceCenter::ValidDevices> {
-    static void encode(Encoder&, const WebCore::RealtimeMediaSourceCenter::ValidDevices&);
-    static std::optional<WebCore::RealtimeMediaSourceCenter::ValidDevices> decode(Decoder&);
-};
-}
 
 namespace WebCore {
 class CaptureDevice;
