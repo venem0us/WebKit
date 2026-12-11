@@ -352,9 +352,16 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
 
 #if GST_CHECK_VERSION(1, 28, 0)
         {
+            // Don't wait forever: on Windows the started message sometimes never arrives (about one start in five
+            // in the GPU process), even after the start thread has finished, and this runs on the main thread.
+            // Starts that work take up to about 2.5 s there. Devices that show up later still come in through
+            // the bus watch below.
             GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
-            [[maybe_unused]] GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), GST_CLOCK_TIME_NONE, GST_MESSAGE_DEVICE_MONITOR_STARTED));
-            GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Device provider(s) successfully started");
+            GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), 5 * GST_SECOND, GST_MESSAGE_DEVICE_MONITOR_STARTED));
+            if (message)
+                GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Device provider(s) successfully started");
+            else
+                GST_WARNING_OBJECT(m_deviceMonitor.get(), "Device provider(s) not started after 5 s, listing the devices found so far");
         }
 #endif
 
