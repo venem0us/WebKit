@@ -32,6 +32,8 @@ if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
         platform/graphics/gstreamer/VideoFrameGStreamer.h
         platform/graphics/gstreamer/VideoFrameMetadataGStreamer.h
 
+        platform/mediastream/gstreamer/GStreamerCaptureDeviceMonitors.h
+
         platform/mediastream/libwebrtc/gstreamer/GStreamerVideoDecoderFactory.h
         platform/mediastream/libwebrtc/gstreamer/GStreamerVideoEncoderFactory.h
         platform/mediastream/libwebrtc/gstreamer/LibWebRTCProviderGStreamer.h

@@ -64,6 +64,8 @@ public:
 
     virtual void teardown();
 
+    void startMonitorInBackground(CompletionHandler<void()>&&);
+
 protected:
     Vector<CaptureDevice> m_devices;
 
@@ -72,6 +74,8 @@ private:
     void updateDevice(GRefPtr<GstDevice>&& newDevice, GRefPtr<GstDevice>&& oldDevice);
     void stopMonitor();
     void refreshCaptureDevices();
+    bool createAndStartMonitor();
+    void callStartCompletionHandlers();
 
     std::optional<GStreamerCaptureDevice> captureDeviceFromGstDevice(GRefPtr<GstDevice>&&);
 
@@ -79,6 +83,9 @@ private:
     Vector<GStreamerCaptureDevice> m_gstreamerDevices;
     Vector<RefPtr<GStreamerCapturer>> m_capturers;
     bool m_isTearingDown { false };
+    bool m_busWatchInstalled { false };
+    bool m_isStartingInBackground { false };
+    Vector<CompletionHandler<void()>> m_startCompletionHandlers;
     Vector<CaptureDevice> m_speakerDevices;
     RefPtr<GStreamerCapturer> m_defaultCapturer;
 };

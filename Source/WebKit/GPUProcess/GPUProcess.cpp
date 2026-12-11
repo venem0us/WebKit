@@ -77,6 +77,7 @@
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
 #include <WebCore/CaptureDeviceWithCapabilities.h>
+#include <WebCore/GStreamerCaptureDeviceMonitors.h>
 #include <WebCore/MediaConstraintType.h>
 #include <WebCore/MediaDeviceHashSalts.h>
 #include <WebCore/MediaStreamRequest.h>
@@ -1128,7 +1129,9 @@ void GPUProcess::setShouldListenToVoiceActivity(bool shouldListen)
 
 #if PLATFORM(WIN) && USE(GSTREAMER)
 // Glass: same as WebProcess/glib/UserMediaCaptureManager, which answers these in the web process on the GLib ports.
-void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
+// Both first start the GStreamer device monitors off the main thread: starting them takes seconds, and the UI
+// process ends a GPU process that doesn't answer for 3 s.
+static void getMediaStreamDevicesAfterMonitorsStarted(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
 {
     RealtimeMediaSourceCenter::singleton().getMediaStreamDevices([completionHandler = WTF::move(completionHandler), revealIdsAndLabels](auto&& devices) mutable {
         auto devicesWithCapabilities = WTF::compactMap(devices, [&](auto& device) -> std::optional<CaptureDeviceWithCapabilities> {
@@ -1150,9 +1153,20 @@ void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandle
     });
 }
 
+void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
+{
+    WebCore::startGStreamerCaptureDeviceMonitors(true, true, [completionHandler = WTF::move(completionHandler), revealIdsAndLabels]() mutable {
+        getMediaStreamDevicesAfterMonitorsStarted(revealIdsAndLabels, WTF::move(completionHandler));
+    });
+}
+
 void GPUProcess::validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest& request, WebCore::MediaDeviceHashSalts&& deviceIdentifierHashSalts, WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler)
 {
-    RealtimeMediaSourceCenter::singleton().validateRequestConstraints(WTF::move(validateHandler), request, WTF::move(deviceIdentifierHashSalts));
+    bool audio = request.audioConstraints.isValid;
+    bool video = request.videoConstraints.isValid;
+    WebCore::startGStreamerCaptureDeviceMonitors(audio, video, [request = WebCore::MediaStreamRequest { request }, deviceIdentifierHashSalts = WTF::move(deviceIdentifierHashSalts), validateHandler = WTF::move(validateHandler)]() mutable {
+        RealtimeMediaSourceCenter::singleton().validateRequestConstraints(WTF::move(validateHandler), request, WTF::move(deviceIdentifierHashSalts));
+    });
 }
 #endif
 #endif // ENABLE(MEDIA_STREAM)
