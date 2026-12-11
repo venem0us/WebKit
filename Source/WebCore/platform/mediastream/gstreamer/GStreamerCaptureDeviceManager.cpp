@@ -325,37 +325,46 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
     addDevice(WTF::move(gstDevice));
 }
 
-bool GStreamerCaptureDeviceManager::createAndStartMonitor()
+// Creates and starts a monitor, then waits until its device providers have started. This can take seconds:
+// on Windows, loading the Media Foundation plugin and creating its device provider (in add_filter) and
+// starting WASAPI and Media Foundation took 2.3 to 3.2 s for each manager.
+static GRefPtr<GstDeviceMonitor> createAndStartMonitor(OptionSet<CaptureDevice::DeviceType> types)
 {
-    m_deviceMonitor = adoptGRef(gst_device_monitor_new());
+    GRefPtr monitor = adoptGRef(gst_device_monitor_new());
 
-    auto types = deviceTypes();
     if (types.contains(CaptureDevice::DeviceType::Camera))
-        gst_device_monitor_add_filter(m_deviceMonitor.get(), "Video/Source", nullptr);
+        gst_device_monitor_add_filter(monitor.get(), "Video/Source", nullptr);
     if (types.contains(CaptureDevice::DeviceType::Microphone)) {
         GRefPtr caps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
-        gst_device_monitor_add_filter(m_deviceMonitor.get(), "Audio/Source", caps.get());
+        gst_device_monitor_add_filter(monitor.get(), "Audio/Source", caps.get());
     }
     if (types.contains(CaptureDevice::DeviceType::Speaker) || types.contains(CaptureDevice::DeviceType::SystemAudio)) {
         GRefPtr caps = adoptGRef(gst_caps_new_empty_simple("audio/x-raw"));
-        gst_device_monitor_add_filter(m_deviceMonitor.get(), "Audio/Sink", caps.get());
+        gst_device_monitor_add_filter(monitor.get(), "Audio/Sink", caps.get());
     }
 
-    if (!gst_device_monitor_start(m_deviceMonitor.get())) {
-        GST_WARNING_OBJECT(m_deviceMonitor.get(), "Could not start device monitor");
-        m_deviceMonitor = nullptr;
-        return false;
+    if (!gst_device_monitor_start(monitor.get())) {
+        GST_WARNING_OBJECT(monitor.get(), "Could not start device monitor");
+        return nullptr;
     }
-    return true;
+
+#if GST_CHECK_VERSION(1, 28, 0)
+    GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(monitor.get()));
+    GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), 5 * GST_SECOND, GST_MESSAGE_DEVICE_MONITOR_STARTED));
+    if (message)
+        GST_DEBUG_OBJECT(monitor.get(), "Device provider(s) successfully started");
+    else
+        GST_WARNING_OBJECT(monitor.get(), "Device provider(s) not started after 5 s, listing the devices found so far");
+#endif
+    return monitor;
 }
 
-// Starting the device providers can take seconds (2.3 to 3.2 s on Windows, with WASAPI and Media Foundation).
-// Waiting for that on the main thread of the GPU process, once for the microphones and again for the cameras,
-// made the UI process end it as unresponsive (it allows 3 s). This starts the monitor and waits on another
-// thread instead; the completion handler runs on the main thread once the devices are listed.
+// Doing all that on the main thread of the GPU process, once for the microphones and again for the cameras,
+// made the UI process end it as unresponsive (it allows 3 s). This does it on another thread instead; the
+// completion handler runs on the main thread once the devices are listed.
 void GStreamerCaptureDeviceManager::startMonitorInBackground(CompletionHandler<void()>&& completionHandler)
 {
-    if (m_isTearingDown || (m_deviceMonitor && !m_isStartingInBackground)) {
+    if (m_isTearingDown || m_deviceMonitor) {
         completionHandler();
         return;
     }
@@ -364,35 +373,22 @@ void GStreamerCaptureDeviceManager::startMonitorInBackground(CompletionHandler<v
     if (m_isStartingInBackground)
         return;
 
-    if (!createAndStartMonitor()) {
-        callStartCompletionHandlers();
-        return;
-    }
-
-#if GST_CHECK_VERSION(1, 28, 0)
     m_isStartingInBackground = true;
-    GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Waiting for the device provider(s) to start on another thread");
-    GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
+    GST_DEBUG("Starting the device monitor on another thread");
     // The managers are never destroyed, so the thread can keep a pointer to this one.
-    Thread::create("GStreamer capture device start"_s, [this, bus = WTF::move(bus), monitor = m_deviceMonitor]() mutable {
-        GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), 5 * GST_SECOND, GST_MESSAGE_DEVICE_MONITOR_STARTED));
-        callOnMainThread([this, monitor = WTF::move(monitor), started = !!message] {
-            if (started)
-                GST_DEBUG_OBJECT(monitor.get(), "Device provider(s) successfully started");
-            else
-                GST_WARNING_OBJECT(monitor.get(), "Device provider(s) not started after 5 s, listing the devices found so far");
+    Thread::create("GStreamer capture device start"_s, [this, types = deviceTypes()] {
+        callOnMainThread([this, monitor = createAndStartMonitor(types)]() mutable {
             m_isStartingInBackground = false;
-            // The monitor may have been stopped meanwhile (devicesChanged), and maybe replaced by one started on
-            // the main thread, whose bus watch waited for this; without one, the next captureDevices() starts it.
+            // A caller on the main thread may have started one meanwhile; keep that one.
+            if (monitor && !m_deviceMonitor && !m_isTearingDown)
+                m_deviceMonitor = WTF::move(monitor);
+            else if (monitor)
+                gst_device_monitor_stop(monitor.get());
             if (m_deviceMonitor)
                 refreshCaptureDevices();
             callStartCompletionHandlers();
         });
     })->detach();
-#else
-    refreshCaptureDevices();
-    callStartCompletionHandlers();
-#endif
 }
 
 void GStreamerCaptureDeviceManager::callStartCompletionHandlers()
@@ -420,20 +416,10 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
         return;
 
     if (!m_deviceMonitor) {
-        if (!createAndStartMonitor())
+        // This blocks the calling thread for as long as that takes (see startMonitorInBackground).
+        m_deviceMonitor = createAndStartMonitor(deviceTypes());
+        if (!m_deviceMonitor)
             return;
-
-#if GST_CHECK_VERSION(1, 28, 0)
-        {
-            // This blocks the calling thread until the device providers have started (see startMonitorInBackground).
-            GRefPtr bus = adoptGRef(gst_device_monitor_get_bus(m_deviceMonitor.get()));
-            GRefPtr message = adoptGRef(gst_bus_timed_pop_filtered(bus.get(), 5 * GST_SECOND, GST_MESSAGE_DEVICE_MONITOR_STARTED));
-            if (message)
-                GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Device provider(s) successfully started");
-            else
-                GST_WARNING_OBJECT(m_deviceMonitor.get(), "Device provider(s) not started after 5 s, listing the devices found so far");
-        }
-#endif
     }
 
     GList* devices = g_list_sort(gst_device_monitor_get_devices(m_deviceMonitor.get()), sortDevices);
@@ -442,9 +428,7 @@ void GStreamerCaptureDeviceManager::refreshCaptureDevices()
         devices = g_list_delete_link(devices, devices);
     }
 
-    // While a start is still being waited for on another thread, flushing the bus below could drop its message;
-    // the watch is added when that wait ends.
-    if (m_busWatchInstalled || m_isStartingInBackground)
+    if (m_busWatchInstalled)
         return;
     m_busWatchInstalled = true;
 
