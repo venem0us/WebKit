@@ -171,6 +171,7 @@ const RealtimeMediaSourceSettings& GStreamerAudioCaptureSource::settings()
         RealtimeMediaSourceSettings settings;
         settings.setDeviceId(hashedId());
         settings.setGroupId(hashedGroupId());
+        settings.setLabel(name());
 
         RealtimeMediaSourceSupportedConstraints supportedConstraints;
         supportedConstraints.setSupportsDeviceId(true);
