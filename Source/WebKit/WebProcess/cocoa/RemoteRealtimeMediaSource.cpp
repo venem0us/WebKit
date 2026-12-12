@@ -60,7 +60,17 @@ RemoteRealtimeMediaSource::~RemoteRealtimeMediaSource() = default;
 
 void RemoteRealtimeMediaSource::createRemoteMediaSource()
 {
-    m_proxy.createRemoteMediaSource(deviceIDHashSalts(), *pageIdentifier(), [this, protectedThis = Ref { *this }](WebCore::CaptureSourceError&& error, WebCore::RealtimeMediaSourceSettings&& settings, WebCore::RealtimeMediaSourceCapabilities&& capabilities) {
+    // Watch the GPU process before asking it, not only once it has created the source: if it exits before replying,
+    // gpuProcessConnectionDidClose() runs and asks the next one.
+    if (m_proxy.shouldCaptureInGPUProcess())
+        protect(WebProcess::singleton().ensureGPUProcessConnection())->addClient(*this);
+    m_proxy.createRemoteMediaSource(deviceIDHashSalts(), *pageIdentifier(), [this, protectedThis = Ref { *this }, connection = Ref { m_proxy.connection() }](WebCore::CaptureSourceError&& error, WebCore::RealtimeMediaSourceSettings&& settings, WebCore::RealtimeMediaSourceCapabilities&& capabilities) {
+        // The GPU process may have exited before it replied: the reply is then cancelled, and gpuProcessConnectionDidClose()
+        // has already asked the next GPU process (or will). Ignore the stale reply instead of failing or registering
+        // with a connection that is gone.
+        if (m_proxy.shouldCaptureInGPUProcess() && (connection.ptr() != &m_proxy.connection() || !connection->isValid()))
+            return;
+
         if (error) {
             m_proxy.didFail(WTF::move(error));
             return;
@@ -71,8 +81,9 @@ void RemoteRealtimeMediaSource::createRemoteMediaSource()
         setName(m_settings.label());
 
         m_proxy.setAsReady();
-        if (m_proxy.shouldCaptureInGPUProcess())
-            protect(WebProcess::singleton().ensureGPUProcessConnection())->addClient(*this);
+#if ENABLE(GPU_PROCESS)
+        m_gpuProcessExitsBeforeReady = 0;
+#endif
     }, m_proxy.shouldCaptureInGPUProcess() && m_manager->shouldUseGPUProcessRemoteFrames());
 }
 
@@ -159,6 +170,14 @@ void RemoteRealtimeMediaSource::gpuProcessConnectionDidClose(GPUProcessConnectio
     ASSERT(m_proxy.shouldCaptureInGPUProcess());
     if (isEnded())
         return;
+
+    // If GPU processes keep exiting before they can create the source (a capture that crashes them), stop asking and
+    // end the track, so the page is told instead of showing a live camera that sends nothing.
+    if (!m_proxy.isReady() && ++m_gpuProcessExitsBeforeReady >= 3) {
+        m_proxy.didFail({ "GPU process exited while starting the capture"_s, WebCore::MediaAccessDenialReason::HardwareError });
+        captureFailed();
+        return;
+    }
 
     m_proxy.updateConnection();
     protect(m_manager->remoteCaptureSampleManager())->didUpdateSourceConnection(Ref { m_proxy.connection() });
