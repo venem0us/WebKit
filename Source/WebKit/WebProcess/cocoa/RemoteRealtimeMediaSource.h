@@ -104,6 +104,9 @@ private:
     WebCore::RealtimeMediaSourceCapabilities m_capabilities;
     std::optional<WebCore::PhotoCapabilities> m_photoCapabilities;
     WebCore::RealtimeMediaSourceSettings m_settings;
+#if ENABLE(GPU_PROCESS)
+    unsigned m_gpuProcessExitsBeforeReady { 0 };
+#endif
 };
 
 inline void RemoteRealtimeMediaSource::sourceMutedChanged(bool muted, bool interrupted)
