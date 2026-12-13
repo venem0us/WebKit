@@ -38,6 +38,7 @@
 #endif
 #include "WebProcess.h"
 #include <WebCore/MediaConstraints.h>
+#include <wtf/RunLoop.h>
 
 namespace WebKit {
 using namespace WebCore;
@@ -68,8 +69,17 @@ void RemoteRealtimeMediaSource::createRemoteMediaSource()
         // The GPU process may have exited before it replied: the reply is then cancelled, and gpuProcessConnectionDidClose()
         // has already asked the next GPU process (or will). Ignore the stale reply instead of failing or registering
         // with a connection that is gone.
-        if (m_proxy.shouldCaptureInGPUProcess() && (connection.ptr() != &m_proxy.connection() || !connection->isValid()))
+        if (m_proxy.shouldCaptureInGPUProcess() && (connection.ptr() != &m_proxy.connection() || !connection->isValid())) {
+            // A connection whose GPU process never initialized is invalidated without being closed, so its clients
+            // (this source included) are not told until the GPU process connection is next asked for. Ask for it, so
+            // that the connection is closed and gpuProcessConnectionDidClose() asks the next GPU process.
+            if (connection.ptr() == &m_proxy.connection()) {
+                RunLoop::mainSingleton().dispatch([] {
+                    WebProcess::singleton().ensureGPUProcessConnection();
+                });
+            }
             return;
+        }
 
         if (error) {
             m_proxy.didFail(WTF::move(error));
