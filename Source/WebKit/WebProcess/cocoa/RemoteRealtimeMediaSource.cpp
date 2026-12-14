@@ -74,8 +74,16 @@ void RemoteRealtimeMediaSource::createRemoteMediaSource()
             // (this source included) are not told until the GPU process connection is next asked for. Ask for it, so
             // that the connection is closed and gpuProcessConnectionDidClose() asks the next GPU process.
             if (connection.ptr() == &m_proxy.connection()) {
-                RunLoop::mainSingleton().dispatch([] {
+                RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }, connection = connection.copyRef()] {
                     WebProcess::singleton().ensureGPUProcessConnection();
+#if ENABLE(GPU_PROCESS)
+                    // The connection can also have been dropped already without its clients being told (a late close
+                    // of an earlier GPU process connection can do that). Then nothing will ask the next GPU process,
+                    // and the track would stay live with no frames: ask it here. If gpuProcessConnectionDidClose()
+                    // already ran, the source moved to a new connection and this does nothing.
+                    if (connection.ptr() == &m_proxy.connection())
+                        recreateAfterGPUProcessExit();
+#endif
                 });
             }
             return;
@@ -175,7 +183,16 @@ void RemoteRealtimeMediaSource::applyConstraints(const MediaConstraints& constra
 }
 
 #if ENABLE(GPU_PROCESS)
-void RemoteRealtimeMediaSource::gpuProcessConnectionDidClose(GPUProcessConnection&)
+void RemoteRealtimeMediaSource::gpuProcessConnectionDidClose(GPUProcessConnection& connection)
+{
+    // An earlier connection closing late must not re-create the source a second time when it already uses a newer,
+    // live connection (the reply handler above may have moved it there).
+    if (&connection.connection() != &m_proxy.connection() && m_proxy.connection().isValid())
+        return;
+    recreateAfterGPUProcessExit();
+}
+
+void RemoteRealtimeMediaSource::recreateAfterGPUProcessExit()
 {
     ASSERT(m_proxy.shouldCaptureInGPUProcess());
     if (isEnded())

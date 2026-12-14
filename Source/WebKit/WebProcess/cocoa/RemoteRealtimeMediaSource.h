@@ -96,6 +96,7 @@ private:
 #if ENABLE(GPU_PROCESS)
     // GPUProcessConnection::Client
     void gpuProcessConnectionDidClose(GPUProcessConnection&) final;
+    void recreateAfterGPUProcessExit();
 #endif
 
     RemoteRealtimeMediaSourceProxy m_proxy;
