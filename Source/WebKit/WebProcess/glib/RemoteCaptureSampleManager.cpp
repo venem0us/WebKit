@@ -88,6 +88,11 @@ void RemoteCaptureSampleManager::setConnection(RefPtr<IPC::Connection>&& connect
 void RemoteCaptureSampleManager::addSource(Ref<RemoteRealtimeVideoSource>&& source)
 {
     ASSERT(isMainRunLoop());
+    // Frames from the GPU process are rebuilt with GStreamer on m_queue (gst_caps_from_string and friends).
+    // When the camera is captured in the GPU process, nothing else may have initialized GStreamer in this
+    // process yet, and using it uninitialized crashes. Initialize it here, on the main thread, before the
+    // source can receive any frame.
+    ensureGStreamerInitialized();
     setConnection(Ref { source->connection() });
 
     m_queue->dispatch([this, protectedThis = Ref { *this }, source = WTF::move(source)]() mutable {
