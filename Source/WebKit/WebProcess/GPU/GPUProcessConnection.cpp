@@ -194,6 +194,11 @@ void GPUProcessConnection::didClose(IPC::Connection&)
     if (webProcess->existingGPUProcessConnection() != this)
         return;
     invalidate();
+    // invalidate() runs the handlers of cancelled replies. One that asks for the GPU process connection finds this one
+    // invalid and closes it from there, so a nested didClose() has already told the clients, and they may be using a new
+    // connection. Don't drop that one: its clients would never be told.
+    if (webProcess->existingGPUProcessConnection() != this)
+        return;
     webProcess->gpuProcessConnectionClosed();
 
 #if ENABLE(ROUTING_ARBITRATION)
