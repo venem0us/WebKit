@@ -55,6 +55,24 @@ inline const wchar_t*& processName()
     return value;
 }
 
+// Some crashes never reach the filter below: a fault inside Windows' own exception dispatch, and fail-fast exits that
+// don't pass through the CRT handlers. Windows' error reporting still sees them, and runs the module the embedder names
+// in GLASS_CRASH_CATCHER (Vitreo's VitreoCrashCatcher.dll) from its own process; it reads this context to know where
+// to write and whether the filter already did. Keep the layout in step with GlassWerCatcher.c in the Glass repository.
+struct WerContext {
+    DWORD magic { 0x52455747 }; // 'GWER'
+    volatile DWORD inProcessDumpWritten { 0 };
+    wchar_t directory[260] { };
+    wchar_t processName[32] { };
+};
+static_assert(sizeof(WerContext) == 592);
+
+inline WerContext& werContext()
+{
+    static WerContext value;
+    return value;
+}
+
 inline void writeFile(EXCEPTION_POINTERS* exception, const wchar_t* kind)
 {
     static LONG writing = 0;
@@ -71,7 +89,8 @@ inline void writeFile(EXCEPTION_POINTERS* exception, const wchar_t* kind)
     if (file == INVALID_HANDLE_VALUE)
         return;
     MINIDUMP_EXCEPTION_INFORMATION information { GetCurrentThreadId(), exception, FALSE };
-    writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &information, nullptr, nullptr);
+    if (writeDump(GetCurrentProcess(), GetCurrentProcessId(), file, static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules), &information, nullptr, nullptr))
+        werContext().inProcessDumpWritten = 1; // the crash catcher needn't write a second one
     CloseHandle(file);
 }
 
@@ -131,6 +150,21 @@ inline bool chooseDirectory()
     return true;
 }
 
+inline void registerCrashCatcher(const wchar_t* name)
+{
+    const wchar_t* catcher = _wgetenv(L"GLASS_CRASH_CATCHER");
+    if (!catcher || !*catcher)
+        return;
+    using RegisterFunction = HRESULT(WINAPI*)(PCWSTR, PVOID);
+    auto registerModule = reinterpret_cast<RegisterFunction>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "WerRegisterRuntimeExceptionModule"));
+    if (!registerModule)
+        return;
+    auto& context = werContext();
+    wcsncpy_s(context.directory, directory(), _TRUNCATE);
+    wcsncpy_s(context.processName, name, _TRUNCATE);
+    registerModule(catcher, &context);
+}
+
 } // namespace GlassCrashDumps
 
 // Call once, early in the process's main function. `name` is part of each dump's file name ("web-process").
@@ -143,6 +177,7 @@ inline void installGlassCrashDumpWriter(const wchar_t* name)
     std::signal(SIGABRT, GlassCrashDumps::abortSignalHandler);
     _set_invalid_parameter_handler(GlassCrashDumps::invalidParameterHandler);
     std::set_terminate(GlassCrashDumps::terminateHandler);
+    GlassCrashDumps::registerCrashCatcher(name);
 }
 
 } // namespace WebKit
