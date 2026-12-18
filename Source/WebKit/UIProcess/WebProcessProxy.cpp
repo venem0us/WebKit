@@ -1601,6 +1601,15 @@ void WebProcessProxy::createGPUProcessConnection(GPUProcessConnectionIdentifier 
 #if HAVE(AUDIT_TOKEN)
     parameters.presentingApplicationAuditTokens = presentingApplicationAuditTokens();
 #endif
+#if PLATFORM(WIN)
+    // Glass: this web process can see the GPU process go, and ask for a new connection, before the UI process has
+    // handled the loss itself. The connection would then go to the dead process and never open, until the web
+    // process's 10 s watchdog gives up on it (a camera came back 10 s late after about one GPU process end in 15).
+    // Handle the loss first, so that the connection goes to a new GPU process. Before setting the identifier below,
+    // since handling it clears that.
+    if (RefPtr gpuProcess = processPool().gpuProcess())
+        gpuProcess->handleExitBeforeConnectionClosed();
+#endif
     ASSERT(!m_gpuProcessConnectionIdentifier);
     m_gpuProcessConnectionIdentifier = identifier;
     protect(processPool())->createGPUProcessConnection(*this, WTF::move(connectionHandle), WTF::move(parameters));

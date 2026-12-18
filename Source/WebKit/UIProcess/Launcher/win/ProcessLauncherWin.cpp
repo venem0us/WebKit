@@ -303,6 +303,11 @@ void ProcessLauncher::terminateProcess(const String&)
     ::TerminateProcess(m_hProcess.get(), 0);
 }
 
+bool ProcessLauncher::hasExited() const
+{
+    return m_hProcess && ::WaitForSingleObject(m_hProcess.get(), 0) == WAIT_OBJECT_0;
+}
+
 void ProcessLauncher::platformInvalidate()
 {
     m_hProcess = { };

@@ -693,8 +693,25 @@ void GPUProcessProxy::runDisplayListDataTestsForTesting(Vector<Ref<WebCore::Shar
     sendWithAsyncReply(Messages::GPUProcess::RunDisplayListDataTestsForTesting(WTF::move(webFonts)), WTF::move(completionHandler));
 }
 
+#if PLATFORM(WIN)
+bool GPUProcessProxy::handleExitBeforeConnectionClosed()
+{
+    if (m_exitHandled || !processHasExited())
+        return false;
+    RELEASE_LOG_ERROR(Process, "%p - GPUProcessProxy::handleExitBeforeConnectionClosed: the GPU process has exited", this);
+    m_exitHandled = true; // Its connection's didClose() comes later and must not report the loss again.
+    gpuProcessExited(ProcessTerminationReason::Crash); // May cause |this| to get deleted.
+    return true;
+}
+#endif
+
 void GPUProcessProxy::didClose(IPC::Connection&)
 {
+#if PLATFORM(WIN)
+    if (m_exitHandled)
+        return;
+    m_exitHandled = true;
+#endif
     RELEASE_LOG_ERROR(Process, "%p - GPUProcessProxy::didClose:", this);
     gpuProcessExited(ProcessTerminationReason::Crash); // May cause |this| to get deleted.
 }
