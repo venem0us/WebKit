@@ -194,9 +194,6 @@ public:
     bool isSuspended() const { return m_isSuspended; }
 
     ProcessID processID() const { return m_processLauncher ? m_processLauncher->processID() : 0; }
-#if PLATFORM(WIN)
-    bool processHasExited() const { return m_processLauncher && m_processLauncher->hasExited(); }
-#endif
 
     bool canSendMessage() const { return state() != State::Terminated;}
     bool sendMessage(UniqueRef<IPC::Encoder>&&, OptionSet<IPC::SendOption>, std::optional<IPC::Connection::AsyncReplyHandler> = std::nullopt, ShouldStartProcessThrottlerActivity = ShouldStartProcessThrottlerActivity::Yes);

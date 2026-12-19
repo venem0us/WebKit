@@ -120,11 +120,6 @@ public:
     ~GPUProcessProxy();
 
     void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
-#if PLATFORM(WIN)
-    // Glass: handles the loss of a GPU process that has already exited, before its connection has reported it.
-    // Returns false if the process is still running.
-    bool handleExitBeforeConnectionClosed();
-#endif
 
     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
     void securityFlagsDidChange(const SecurityFlags::Storage&);
@@ -313,9 +308,6 @@ private:
 #endif
 
     RefPtr<ProcessThrottler::Activity> m_activityFromWebProcesses;
-#if PLATFORM(WIN)
-    bool m_exitHandled { false };
-#endif
 #if ENABLE(MEDIA_STREAM)
     bool m_useMockCaptureDevices { false };
     WebCore::IntDegrees m_orientation { 0 };

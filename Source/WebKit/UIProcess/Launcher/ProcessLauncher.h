@@ -151,9 +151,6 @@ public:
 
     void terminateProcess(const String& reason = { });
     void invalidate();
-#if PLATFORM(WIN)
-    bool hasExited() const;
-#endif
 
 #if USE(EXTENSIONKIT)
     const std::optional<ExtensionProcess>& extensionProcess() const LIFETIME_BOUND { return m_process; }
