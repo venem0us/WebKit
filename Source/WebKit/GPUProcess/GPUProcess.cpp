@@ -136,11 +136,14 @@ GPUProcess& GPUProcess::singleton()
     return gpuProcess.get().get();
 }
 
-void GPUProcess::createGPUConnectionToWebProcess(WebCore::ProcessIdentifier identifier, PAL::SessionID sessionID, IPC::Connection::Handle&& connectionHandle, GPUProcessConnectionParameters&& parameters, CompletionHandler<void()>&& completionHandler)
+void GPUProcess::createGPUConnectionToWebProcess(WebCore::ProcessIdentifier identifier, PAL::SessionID sessionID, IPC::Connection::Handle&& connectionHandle, GPUProcessConnectionParameters&& parameters, CompletionHandler<void(bool)>&& completionHandler)
 {
     RELEASE_LOG(Process, "%p - GPUProcess::createGPUConnectionToWebProcess: processIdentifier=%" PRIu64, this, identifier.toUInt64());
 
-    auto reply = makeScopeExit(WTF::move(completionHandler));
+    // Glass: the reply says whether this process took the connection. The UI process tells the web process at once
+    // when it didn't, or when this process went before replying (the reply is then cancelled, which also says false).
+    bool taken = false;
+    auto reply = makeScopeExit([&] { completionHandler(taken); });
     // If sender exited before we received the handle, the handle may not be valid.
     if (!connectionHandle)
         return;
@@ -160,7 +163,7 @@ void GPUProcess::createGPUConnectionToWebProcess(WebCore::ProcessIdentifier iden
 #endif
 
     ASSERT(!m_webProcessConnections.contains(identifier));
-    m_webProcessConnections.add(identifier, WTF::move(newConnection));
+    taken = m_webProcessConnections.add(identifier, WTF::move(newConnection)).isNewEntry;
 }
 
 void GPUProcess::sharedPreferencesForWebProcessDidChange(WebCore::ProcessIdentifier identifier, SharedPreferencesForWebProcess&& sharedPreferencesForWebProcess, CompletionHandler<void()>&& completionHandler)

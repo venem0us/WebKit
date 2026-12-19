@@ -29,6 +29,7 @@
 #include "BidiPreloadScripts.h"
 #include "CacheModel.h"
 #include "EventDispatcher.h"
+#include "GPUProcessConnectionIdentifier.h"
 #include "IdentifierTypes.h"
 #include "NetworkProcessConnection.h"
 #include "RemoteSnapshotIdentifier.h"
@@ -325,6 +326,7 @@ public:
     NODELETE Seconds gpuProcessTimeoutDuration() const;
     void gpuProcessConnectionClosed();
     void gpuProcessConnectionDidBecomeUnresponsive();
+    void gpuProcessConnectionWasNotTaken(GPUProcessConnectionIdentifier);
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
     LibWebRTCCodecs& libWebRTCCodecs() LIFETIME_BOUND;

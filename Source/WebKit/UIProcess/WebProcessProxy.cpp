@@ -1621,7 +1621,16 @@ void WebProcessProxy::createGPUProcessConnection(GPUProcessConnectionIdentifier 
 #endif
     ASSERT(!m_gpuProcessConnectionIdentifier);
     m_gpuProcessConnectionIdentifier = identifier;
-    protect(processPool())->createGPUProcessConnection(*this, WTF::move(connectionHandle), WTF::move(parameters));
+    protect(processPool())->createGPUProcessConnection(*this, identifier, WTF::move(connectionHandle), WTF::move(parameters));
+}
+
+void WebProcessProxy::gpuProcessConnectionWasNotTaken(GPUProcessConnectionIdentifier identifier)
+{
+    // Glass: see GPUProcessProxy::createGPUProcessConnection(). The web process closes that connection and asks again.
+    WTFLogAlways("Glass: the GPU process didn't take GPU process connection %llu; telling the web process", static_cast<unsigned long long>(identifier.toUInt64()));
+    if (m_gpuProcessConnectionIdentifier == identifier)
+        m_gpuProcessConnectionIdentifier = std::nullopt;
+    send(Messages::WebProcess::GPUProcessConnectionWasNotTaken(identifier), 0);
 }
 
 void WebProcessProxy::gpuProcessConnectionDidBecomeUnresponsive(GPUProcessConnectionIdentifier identifier)

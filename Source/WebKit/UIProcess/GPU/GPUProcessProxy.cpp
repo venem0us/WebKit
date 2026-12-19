@@ -607,7 +607,7 @@ void GPUProcessProxy::processWillShutDown(IPC::Connection& connection)
 
 std::optional<GPUProcessMediaCodecCapabilities> GPUProcessProxy::s_gpuProcessMediaCodecCapabilities;
 
-void GPUProcessProxy::createGPUProcessConnection(WebProcessProxy& webProcessProxy, IPC::Connection::Handle&& connectionIdentifier, GPUProcessConnectionParameters&& parameters)
+void GPUProcessProxy::createGPUProcessConnection(WebProcessProxy& webProcessProxy, GPUProcessConnectionIdentifier identifier, IPC::Connection::Handle&& connectionIdentifier, GPUProcessConnectionParameters&& parameters)
 {
     parameters.mediaCodecCapabilities = s_gpuProcessMediaCodecCapabilities;
 
@@ -616,11 +616,19 @@ void GPUProcessProxy::createGPUProcessConnection(WebProcessProxy& webProcessProx
 
     RELEASE_LOG(ProcessSuspension, "%p - GPUProcessProxy is taking a background assertion because a web process is requesting a connection", this);
     startResponsivenessTimer(UseLazyStop::No);
-    sendWithAsyncReply(Messages::GPUProcess::CreateGPUConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), WTF::move(connectionIdentifier), WTF::move(parameters) }, [weakThis = WeakPtr { *this }, weakWebProcess = WeakPtr { webProcessProxy }, scope = shutdownPreventingScope()] mutable {
+    // Glass: |taken| is false when this GPU process didn't take the connection, or went before replying (a cancelled
+    // reply). That happens when a web process asks for a connection just as the GPU process goes, before this process
+    // has heard of it: the request then goes to the dying process. The connection's other end is left in this process
+    // (the receiver of a handle closes the sender's copy), so the web process would wait on it until its 10 s watchdog.
+    // Tell it now instead, so that it asks again at once (and the new request goes to a new GPU process).
+    sendWithAsyncReply(Messages::GPUProcess::CreateGPUConnectionToWebProcess { webProcessProxy.coreProcessIdentifier(), webProcessProxy.sessionID(), WTF::move(connectionIdentifier), WTF::move(parameters) }, [weakThis = WeakPtr { *this }, weakWebProcess = WeakPtr { webProcessProxy }, identifier, scope = shutdownPreventingScope()](bool taken) mutable {
         if (RefPtr protectedThis = weakThis)
             protectedThis->stopResponsivenessTimer();
-        if (RefPtr webProcess = weakWebProcess)
+        if (RefPtr webProcess = weakWebProcess) {
             webProcess->didCreateGPUProcessConnection();
+            if (!taken)
+                webProcess->gpuProcessConnectionWasNotTaken(identifier);
+        }
         scope = nullptr;
     }, 0, IPC::SendOption::DispatchMessageEvenWhenWaitingForSyncReply);
 }
