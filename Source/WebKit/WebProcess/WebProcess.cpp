@@ -1706,6 +1706,19 @@ void WebProcess::gpuProcessConnectionDidBecomeUnresponsive()
     protect(parentProcessConnection())->send(Messages::WebProcessProxy::GPUProcessConnectionDidBecomeUnresponsive(m_gpuProcessConnection->identifier()), 0);
 }
 
+void WebProcess::gpuProcessConnectionWasNotTaken(GPUProcessConnectionIdentifier identifier)
+{
+    assertIsMainRunLoop();
+#if OS(WINDOWS)
+    // Glass: no GPU process took it (it went to the one that had just gone). Close it now, as the 10 s watchdog in
+    // ensureGPUProcessConnection() would, so that the next update asks for a new one.
+    if (RefPtr connection = existingGPUProcessConnection(); connection && connection->identifier() == identifier)
+        connection->closeIfNotInitialized();
+#else
+    UNUSED_PARAM(identifier);
+#endif
+}
+
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
 LibWebRTCCodecs& WebProcess::libWebRTCCodecs() LIFETIME_BOUND
 {

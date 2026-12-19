@@ -28,6 +28,7 @@
 #if ENABLE(GPU_PROCESS)
 
 #include "AuxiliaryProcessProxy.h"
+#include "GPUProcessConnectionIdentifier.h"
 #include "GPUProcessMediaCodecCapabilities.h"
 #include "ImageBufferBackendHandle.h"
 #include "ProcessLauncher.h"
@@ -119,7 +120,7 @@ public:
     NODELETE static GPUProcessProxy* singletonIfCreated();
     ~GPUProcessProxy();
 
-    void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
+    void createGPUProcessConnection(WebProcessProxy&, GPUProcessConnectionIdentifier, IPC::Connection::Handle&&, GPUProcessConnectionParameters&&);
 
     void sharedPreferencesForWebProcessDidChange(WebProcessProxy&, SharedPreferencesForWebProcess&&, CompletionHandler<void()>&&);
     void securityFlagsDidChange(const SecurityFlags::Storage&);

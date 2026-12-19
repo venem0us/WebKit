@@ -567,6 +567,7 @@ public:
 #if ENABLE(GPU_PROCESS)
     void gpuProcessDidFinishLaunching();
     void gpuProcessExited(ProcessTerminationReason);
+    void gpuProcessConnectionWasNotTaken(GPUProcessConnectionIdentifier);
 #endif
 
 #if ENABLE(MODEL_PROCESS)

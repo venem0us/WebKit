@@ -28,6 +28,7 @@
 #include "AuxiliaryProcess.h"
 #include "CacheModel.h"
 #include "EventDispatcher.h"
+#include "GPUProcessConnectionIdentifier.h"
 #include "IdentifierTypes.h"
 #include "NetworkProcessConnection.h"
 #include "RemoteSnapshotIdentifier.h"
@@ -330,6 +331,7 @@ public:
     void gpuProcessConnectionClosed();
     void gpuProcessConnectionDidClose(IPC::Connection&);
     void gpuProcessConnectionDidBecomeUnresponsive();
+    void gpuProcessConnectionWasNotTaken(GPUProcessConnectionIdentifier);
 
 #if PLATFORM(COCOA) && USE(LIBWEBRTC)
     LibWebRTCCodecs& libWebRTCCodecs() LIFETIME_BOUND;

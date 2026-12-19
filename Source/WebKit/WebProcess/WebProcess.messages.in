@@ -83,6 +83,7 @@ messages -> WebProcess : AuxiliaryProcess WantsAsyncDispatchMessage {
     BindAccessibilityFrameWithData(WebCore::FrameIdentifier frameID, std::span<const uint8_t> data);
 
 #if ENABLE(GPU_PROCESS)
+    GPUProcessConnectionWasNotTaken(WebKit::GPUProcessConnectionIdentifier identifier)
     DrawFrameToSnapshot(WebCore::FrameIdentifier frameID, WebCore::IntRect rectRelativeToVisibleContent, WebKit::RemoteSnapshotIdentifier snapshotIdentifier, WebCore::RenderingMode renderingMode, WebCore::FloatSize scale) AllowedWhenWaitingForSyncReplyDuringUnboundedIPC
 #endif
 #if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
