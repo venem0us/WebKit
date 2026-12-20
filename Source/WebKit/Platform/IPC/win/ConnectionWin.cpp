@@ -35,6 +35,7 @@
 #include <wtf/HexNumber.h>
 #include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
+#include <sddl.h>
 
 namespace IPC {
 
@@ -109,24 +110,66 @@ static bool acceptsPushedHandles()
 // FIXME: Rename this or use a different constant on windows.
 static const size_t inlineMessageMaxSize = 4096;
 
+// Glass (web process sandbox S4): a process with a restricted token (GLASS_RESTRICTED_TOKEN) passes every access check
+// twice, the second time with only its restricting SIDs (Everyone, Users, RESTRICTED, its logon session). A named pipe
+// made without a security descriptor gets the pipe default (full control for SYSTEM, administrators and the owner;
+// read for Everyone), so such a process could make its own pipe but not open its client end, and every connection it
+// sets up (the GPU process one first) failed. Its pipes get the owner and its logon session instead, which pass both
+// checks; nobody else ever opens these pipes by name (the client end travels as a handle). Other processes keep the
+// default.
+static SECURITY_ATTRIBUTES* pipeSecurityAttributes()
+{
+    static SECURITY_ATTRIBUTES* attributes = [] () -> SECURITY_ATTRIBUTES* {
+        HANDLE token = nullptr;
+        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
+            return nullptr;
+        auto closeToken = makeScopeExit([&] {
+            ::CloseHandle(token);
+        });
+        if (!::IsTokenRestricted(token))
+            return nullptr;
+        DWORD size = 0;
+        ::GetTokenInformation(token, TokenLogonSid, nullptr, 0, &size);
+        if (size < sizeof(TOKEN_GROUPS))
+            return nullptr;
+        Vector<uint8_t> buffer(size);
+        if (!::GetTokenInformation(token, TokenLogonSid, buffer.mutableSpan().data(), size, &size))
+            return nullptr;
+        auto* groups = reinterpret_cast<TOKEN_GROUPS*>(buffer.mutableSpan().data());
+        LPSTR logonSid = nullptr;
+        if (!groups->GroupCount || !::ConvertSidToStringSidA(groups->Groups[0].Sid, &logonSid))
+            return nullptr;
+        auto descriptor = makeString("D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;"_s, String::fromLatin1(logonSid), ')');
+        ::LocalFree(logonSid);
+        PSECURITY_DESCRIPTOR securityDescriptor = nullptr;
+        if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(descriptor.wideCharacters().span().data(), SDDL_REVISION_1, &securityDescriptor, nullptr))
+            return nullptr;
+        // Kept for the life of the process.
+        return new SECURITY_ATTRIBUTES { sizeof(SECURITY_ATTRIBUTES), securityDescriptor, FALSE };
+    }();
+    return attributes;
+}
+
 bool createServerAndClientIdentifiers(HANDLE& serverIdentifier, HANDLE& clientIdentifier)
 {
     String pipeName;
 
+    // Both calls return INVALID_HANDLE_VALUE, not null, when they fail.
     do {
         pipeName = makeString("\\\\.\\pipe\\com.apple.WebKit."_s, hex(cryptographicallyRandomNumber<unsigned>()));
 
         serverIdentifier = ::CreateNamedPipe(pipeName.wideCharacters().span().data(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, inlineMessageMaxSize, inlineMessageMaxSize,
-            0, 0);
-    } while (!serverIdentifier && ::GetLastError() == ERROR_PIPE_BUSY);
+            0, pipeSecurityAttributes());
+    } while (serverIdentifier == INVALID_HANDLE_VALUE && ::GetLastError() == ERROR_PIPE_BUSY);
 
-    if (!serverIdentifier)
+    if (!serverIdentifier || serverIdentifier == INVALID_HANDLE_VALUE)
         return false;
 
     clientIdentifier = ::CreateFileW(pipeName.wideCharacters().span().data(), GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
-    if (!clientIdentifier) {
+    if (!clientIdentifier || clientIdentifier == INVALID_HANDLE_VALUE) {
+        WTFLogAlways("Glass: couldn't open the client end of an IPC pipe (%lu)", ::GetLastError());
         ::CloseHandle(serverIdentifier);
         return false;
     }
