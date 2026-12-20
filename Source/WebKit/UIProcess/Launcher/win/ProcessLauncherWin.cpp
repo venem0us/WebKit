@@ -30,6 +30,7 @@
 #include "Connection.h"
 #include "IPCUtilities.h"
 #include "Logging.h"
+#include <aclapi.h>
 #include <shlwapi.h>
 #include <wtf/RunLoop.h>
 #include <wtf/StdLibExtras.h>
@@ -49,6 +50,8 @@ namespace WebKit {
 // - With GLASS_LOW_INTEGRITY=1 (the embedder sets it), web processes run at low integrity: they can't write the user's
 //   files or registry, or open the browser's processes. The embedder gives them a folder they may write in through
 //   GLASS_WEB_TEMP and GLASS_WEB_CRASH_DIR (WebProcessMainWin.cpp). Handles reach them by push (ConnectionWin.cpp).
+// - With GLASS_RESTRICTED_TOKEN=1 as well, their token is also restricted, so they can't read the user's files either
+//   (restrictedTokenFrom below).
 // GLASS_LAUNCH_POLICY=off starts them the old way (for diagnosing a problem these cause).
 
 static bool isLaunchPolicyEnabled()
@@ -71,8 +74,107 @@ static bool isLowIntegrityRequested()
     return requested;
 }
 
-// A copy of this process's token at low integrity, for web processes; null if not requested or if it can't be made.
-// Lowering the copy needs no privilege, and CreateProcessAsUser accepts it: it's a restricted version of our own.
+// GLASS_RESTRICTED_TOKEN=1 (with GLASS_LOW_INTEGRITY=1; the embedder sets both): web processes also get a restricted
+// token, like the level Chrome gives its GPU process. Every group but Everyone, Users and the logon session becomes
+// deny-only, all privileges but bypass-traverse-checking go, and every access must also be allowed to one of the
+// restricting SIDs Everyone, Users, RESTRICTED (S-1-5-12) and the logon session. The user's own SID isn't one of them,
+// so files only the user may read (the whole profile, the per-user install folder) are closed to web processes;
+// system files stay open. The embedder grants RESTRICTED what web processes still need.
+static bool isRestrictedTokenRequested()
+{
+    static const bool requested = [] {
+        wchar_t value[8] { };
+        DWORD length = ::GetEnvironmentVariableW(L"GLASS_RESTRICTED_TOKEN", value, std::size(value));
+        return length && length < std::size(value) && !wcscmp(value, L"1");
+    }();
+    return requested;
+}
+
+static Vector<uint8_t> tokenInformation(HANDLE token, TOKEN_INFORMATION_CLASS informationClass)
+{
+    DWORD size = 0;
+    ::GetTokenInformation(token, informationClass, nullptr, 0, &size);
+    Vector<uint8_t> buffer(size);
+    if (!size || !::GetTokenInformation(token, informationClass, buffer.mutableSpan().data(), size, &size))
+        return { };
+    return buffer;
+}
+
+// A restricted copy of `token` as described above; null if it can't be made.
+static HANDLE restrictedTokenFrom(HANDLE token)
+{
+    auto groupsBuffer = tokenInformation(token, TokenGroups);
+    if (groupsBuffer.isEmpty())
+        return nullptr;
+    auto* groups = reinterpret_cast<TOKEN_GROUPS*>(groupsBuffer.mutableSpan().data());
+
+    SID_IDENTIFIER_AUTHORITY worldAuthority = SECURITY_WORLD_SID_AUTHORITY;
+    SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
+    PSID everyone = nullptr, users = nullptr, restricted = nullptr;
+    bool ok = ::AllocateAndInitializeSid(&worldAuthority, 1, SECURITY_WORLD_RID, 0, 0, 0, 0, 0, 0, 0, &everyone)
+        && ::AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_USERS, 0, 0, 0, 0, 0, 0, &users)
+        && ::AllocateAndInitializeSid(&ntAuthority, 1, SECURITY_RESTRICTED_CODE_RID, 0, 0, 0, 0, 0, 0, 0, &restricted);
+
+    HANDLE restrictedToken = nullptr;
+    if (ok) {
+        Vector<SID_AND_ATTRIBUTES> denyOnly;
+        PSID logonSession = nullptr;
+        for (DWORD i = 0; i < groups->GroupCount; ++i) {
+            auto& group = groups->Groups[i];
+            if (group.Attributes & SE_GROUP_INTEGRITY)
+                continue;
+            if (group.Attributes & SE_GROUP_LOGON_ID) {
+                logonSession = group.Sid;
+                continue;
+            }
+            if (::EqualSid(group.Sid, everyone) || ::EqualSid(group.Sid, users))
+                continue;
+            denyOnly.append({ group.Sid, 0 });
+        }
+        Vector<SID_AND_ATTRIBUTES> restricting { { everyone, 0 }, { users, 0 }, { restricted, 0 } };
+        if (logonSession)
+            restricting.append({ logonSession, 0 });
+        ok = ::CreateRestrictedToken(token, DISABLE_MAX_PRIVILEGE, denyOnly.size(), denyOnly.mutableSpan().data(), 0, nullptr,
+            restricting.size(), restricting.mutableSpan().data(), &restrictedToken);
+    }
+
+    // Objects the web process creates (its threads, events, sections) get the token's default DACL. A restricted token
+    // also needs a restricting SID in it to open them again, so RESTRICTED gets full access to them as well.
+    if (ok) {
+        auto daclBuffer = tokenInformation(restrictedToken, TokenDefaultDacl);
+        auto* defaultDacl = daclBuffer.isEmpty() ? nullptr : reinterpret_cast<TOKEN_DEFAULT_DACL*>(daclBuffer.mutableSpan().data());
+        EXPLICIT_ACCESSW access { };
+        access.grfAccessPermissions = GENERIC_ALL;
+        access.grfAccessMode = GRANT_ACCESS;
+        access.grfInheritance = NO_INHERITANCE;
+        access.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        access.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+        access.Trustee.ptstrName = static_cast<LPWSTR>(restricted);
+        PACL newDacl = nullptr;
+        ok = ::SetEntriesInAclW(1, &access, defaultDacl ? defaultDacl->DefaultDacl : nullptr, &newDacl) == ERROR_SUCCESS;
+        if (ok) {
+            TOKEN_DEFAULT_DACL dacl { newDacl };
+            ok = ::SetTokenInformation(restrictedToken, TokenDefaultDacl, &dacl, sizeof(dacl));
+            ::LocalFree(newDacl);
+        }
+    }
+
+    if (!ok) {
+        RELEASE_LOG_ERROR(Process, "Couldn't make a restricted token for a web process (%lu); using the low-integrity one", ::GetLastError());
+        if (restrictedToken)
+            ::CloseHandle(restrictedToken);
+        restrictedToken = nullptr;
+    }
+    for (PSID sid : { everyone, users, restricted }) {
+        if (sid)
+            ::FreeSid(sid);
+    }
+    return restrictedToken;
+}
+
+// A copy of this process's token at low integrity (and restricted, if asked), for web processes; null if not requested
+// or if it can't be made. Lowering and restricting the copy need no privilege, and CreateProcessAsUser accepts it:
+// it's a restricted version of our own.
 static HANDLE lowIntegrityTokenFor(ProcessLauncher::ProcessType processType)
 {
     if (processType != ProcessLauncher::ProcessType::Web || !isLowIntegrityRequested())
@@ -80,8 +182,8 @@ static HANDLE lowIntegrityTokenFor(ProcessLauncher::ProcessType processType)
     HANDLE token = nullptr;
     if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &token))
         return nullptr;
-    HANDLE lowToken = nullptr;
-    bool ok = ::DuplicateTokenEx(token, 0, nullptr, SecurityImpersonation, TokenPrimary, &lowToken);
+    HANDLE lowToken = isRestrictedTokenRequested() ? restrictedTokenFrom(token) : nullptr;
+    bool ok = lowToken || ::DuplicateTokenEx(token, 0, nullptr, SecurityImpersonation, TokenPrimary, &lowToken);
     ::CloseHandle(token);
     if (!ok)
         return nullptr;
