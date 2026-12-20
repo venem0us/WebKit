@@ -34,6 +34,11 @@
 #include <wtf/glib/GSpanExtras.h>
 #include <wtf/glib/GUniquePtr.h>
 #include <wtf/text/MakeString.h>
+#if OS(WINDOWS)
+#include <windows.h>
+#include <mutex>
+#include <strmif.h>
+#endif
 
 namespace WebCore {
 
@@ -325,11 +330,88 @@ void GStreamerCaptureDeviceManager::updateDevice(GRefPtr<GstDevice>&& gstDevice,
     addDevice(WTF::move(gstDevice));
 }
 
+#if OS(WINDOWS)
+// Glass: GStreamer's Media Foundation device provider follows its Media Foundation pass with a DirectShow pass
+// that finds native DirectShow camera filters, such as the virtual cameras Meta's Quest software installs. That
+// pass loads and opens each filter on a short-lived thread of its own. Right after a GPU process restart it has
+// crashed the new GPU process (in RTWorkQ.dll, and in ntdll as the thread exits) with Meta's filters loaded.
+// Real cameras come through Media Foundation, so the DirectShow pass gets an empty device list: this stand-in
+// for the system device enumerator is registered in the multithreaded apartment, where GStreamer's DirectShow
+// threads run, and COM hands it out before the real one. mfvideosrc's DirectShow fallback sees no devices too.
+class EmptyDirectShowDeviceEnumerator final : public ICreateDevEnum, public IClassFactory {
+public:
+    // One static instance, never freed: no reference counting.
+    STDMETHODIMP QueryInterface(REFIID iid, void** object) final
+    {
+        if (!object)
+            return E_POINTER;
+        if (iid == IID_IUnknown || iid == __uuidof(IClassFactory))
+            *object = static_cast<IClassFactory*>(this);
+        else if (iid == __uuidof(ICreateDevEnum))
+            *object = static_cast<ICreateDevEnum*>(this);
+        else {
+            *object = nullptr;
+            return E_NOINTERFACE;
+        }
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() final { return 2; }
+    STDMETHODIMP_(ULONG) Release() final { return 1; }
+
+    STDMETHODIMP CreateInstance(IUnknown* outer, REFIID iid, void** object) final
+    {
+        if (!object)
+            return E_POINTER;
+        *object = nullptr;
+        if (outer)
+            return CLASS_E_NOAGGREGATION;
+        return QueryInterface(iid, object);
+    }
+    STDMETHODIMP LockServer(BOOL) final { return S_OK; }
+
+    // S_FALSE: the category is empty.
+    STDMETHODIMP CreateClassEnumerator(REFCLSID, IEnumMoniker** enumerator, DWORD) final
+    {
+        if (!enumerator)
+            return E_POINTER;
+        *enumerator = nullptr;
+        return S_FALSE;
+    }
+};
+
+static void hideDirectShowCaptureFilters()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // CLSID_SystemDeviceEnum, from uuids.h (which would need strmiids.lib).
+        static constexpr CLSID systemDeviceEnum = { 0x62be5d10, 0x60eb, 0x11d0, { 0xbd, 0x3b, 0x00, 0xa0, 0xc9, 0x11, 0xce, 0x86 } };
+        static EmptyDirectShowDeviceEnumerator enumerator;
+        // A thread of our own joins the multithreaded apartment to register there; it never leaves, and the usage
+        // count keeps the apartment, and with it the registration, for the life of the process.
+        Thread::create("DirectShowHide"_s, [] {
+            CO_MTA_USAGE_COOKIE usage;
+            if (FAILED(CoIncrementMTAUsage(&usage)) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+                WTFLogAlways("Glass: could not join the multithreaded apartment; DirectShow cameras stay visible");
+                return;
+            }
+            DWORD cookie;
+            if (FAILED(CoRegisterClassObject(systemDeviceEnum, static_cast<IClassFactory*>(&enumerator), CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &cookie)))
+                WTFLogAlways("Glass: could not hide DirectShow camera filters");
+        })->waitForCompletion();
+    });
+}
+#endif
+
 // Creates and starts a monitor, then waits until its device providers have started. This can take seconds:
 // on Windows, loading the Media Foundation plugin and creating its device provider (in add_filter) and
 // starting WASAPI and Media Foundation took 2.3 to 3.2 s for each manager.
 static GRefPtr<GstDeviceMonitor> createAndStartMonitor(OptionSet<CaptureDevice::DeviceType> types)
 {
+#if OS(WINDOWS)
+    if (types.contains(CaptureDevice::DeviceType::Camera))
+        hideDirectShowCaptureFilters();
+#endif
+
     GRefPtr monitor = adoptGRef(gst_device_monitor_new());
 
     if (types.contains(CaptureDevice::DeviceType::Camera))
