@@ -235,3 +235,15 @@ if (ENABLE_WEB_AUDIO)
     )
 endif ()
 
+# Glass: web pages' sound played in the GPU process (GLASS_REMOTE_AUDIO=1; docs\audio-gpu-process-plan.md in Glass).
+if (ENABLE_GPU_PROCESS AND USE_GSTREAMER)
+    list(APPEND WebKit_SOURCES
+        GPUProcess/media/RemoteAudioOutputManager.cpp
+
+        WebProcess/GPU/media/RemoteAudioOutputChannelProxy.cpp
+    )
+    list(APPEND WebKit_MESSAGES_IN_FILES
+        GPUProcess/media/RemoteAudioOutputManager
+    )
+endif ()
+

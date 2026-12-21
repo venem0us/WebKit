@@ -27,6 +27,7 @@ if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
         platform/gstreamer/GStreamerElementHarness.h
         platform/graphics/gstreamer/GRefPtrGStreamer.h
         platform/graphics/gstreamer/GStreamerCommon.h
+        platform/graphics/gstreamer/GStreamerRemoteAudioSink.h
         platform/graphics/gstreamer/GUniquePtrGStreamer.h
         platform/graphics/gstreamer/VideoFrameContentHint.h
         platform/graphics/gstreamer/VideoFrameGStreamer.h

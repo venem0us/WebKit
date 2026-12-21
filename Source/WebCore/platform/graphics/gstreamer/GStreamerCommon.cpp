@@ -30,6 +30,7 @@
 #include "GStreamerAudioMixer.h"
 #include "GStreamerQuirks.h"
 #include "GStreamerRegistryScanner.h"
+#include "GStreamerRemoteAudioSink.h"
 #include "GStreamerSinksWorkarounds.h"
 #include "GUniquePtrGStreamer.h"
 #include "GstAllocatorFastMalloc.h"
@@ -1431,6 +1432,11 @@ IGNORE_WARNINGS_END
 
 GstElement* /* (transfer floating) */ createPlatformAudioSink(const String& role, const String& deviceId, const GRefPtr<GstDevice>& device)
 {
+#if OS(WINDOWS)
+    // Glass: in a web process with GLASS_REMOTE_AUDIO=1, play through the GPU process (GStreamerRemoteAudioSink.h).
+    if (auto* remoteSink = createRemoteAudioSinkIfEnabled(role, deviceId))
+        return remoteSink;
+#endif
     GstElement* audioSink = webkitAudioSinkNew(role, deviceId, device);
     if (!audioSink) {
         // This means the WebKit audio sink configuration failed. It can happen for the following reasons:

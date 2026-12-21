@@ -110,6 +110,11 @@
 #include "RemoteAudioDestinationManagerMessages.h"
 #endif
 
+#if PLATFORM(WIN) && USE(GSTREAMER)
+#include "RemoteAudioOutputManager.h"
+#include "RemoteAudioOutputManagerMessages.h"
+#endif
+
 #if USE(AUDIO_SESSION)
 #include "RemoteAudioSessionProxy.h"
 #include "RemoteAudioSessionProxyManager.h"
@@ -447,6 +452,10 @@ void GPUConnectionToWebProcess::didClose(IPC::Connection& connection)
     if (RefPtr userMediaCaptureManagerProxy = std::exchange(m_userMediaCaptureManagerProxy, nullptr))
         userMediaCaptureManagerProxy->close();
 #endif
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    if (m_remoteAudioOutputManager)
+        m_remoteAudioOutputManager->close();
+#endif
 #if ENABLE(VIDEO)
     protect(videoFrameObjectHeap())->close();
     protect(remoteMediaPlayerManagerProxy())->connectionToWebProcessClosed();
@@ -566,6 +575,10 @@ bool GPUConnectionToWebProcess::allowsExitUnderMemoryPressure() const
     if (m_userMediaCaptureManagerProxy && m_userMediaCaptureManagerProxy->hasSourceProxies())
         return false;
 #endif
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    if (m_remoteAudioOutputManager && m_remoteAudioOutputManager->hasStreams())
+        return false;
+#endif
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     if (m_audioMediaStreamTrackRendererInternalUnitManager && m_audioMediaStreamTrackRendererInternalUnitManager->hasUnits())
         return false;
@@ -628,6 +641,15 @@ RemoteAudioDestinationManager& GPUConnectionToWebProcess::remoteAudioDestination
         lazyInitialize(m_remoteAudioDestinationManager, makeUniqueWithoutRefCountedCheck<RemoteAudioDestinationManager>(*this));
 
     return *m_remoteAudioDestinationManager;
+}
+#endif
+
+#if PLATFORM(WIN) && USE(GSTREAMER)
+RemoteAudioOutputManager& GPUConnectionToWebProcess::remoteAudioOutputManager() LIFETIME_BOUND
+{
+    if (!m_remoteAudioOutputManager)
+        lazyInitialize(m_remoteAudioOutputManager, makeUniqueWithoutRefCountedCheck<RemoteAudioOutputManager>(*this));
+    return *m_remoteAudioOutputManager;
 }
 #endif
 
@@ -1088,6 +1110,12 @@ void GPUConnectionToWebProcess::setMediaOverridesForTesting(MediaOverridesForTes
 
 bool GPUConnectionToWebProcess::dispatchMessage(IPC::Connection& connection, IPC::Decoder& decoder)
 {
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    if (decoder.messageReceiverName() == Messages::RemoteAudioOutputManager::messageReceiverName()) {
+        remoteAudioOutputManager().didReceiveMessageFromWebProcess(connection, decoder);
+        return true;
+    }
+#endif
 #if ENABLE(WEB_AUDIO)
     if (decoder.messageReceiverName() == Messages::RemoteAudioDestinationManager::messageReceiverName()) {
         protect(remoteAudioDestinationManager())->didReceiveMessageFromWebProcess(connection, decoder);

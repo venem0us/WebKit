@@ -1,0 +1,112 @@
+/*
+ * Copyright (C) 2026 Glass. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHORS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+#pragma once
+
+// Glass: sound played by a web page goes out through the GPU process. A web process with a restricted token can't
+// open WASAPI (the audio service refuses it), so on Windows the web process's audio sink copies the decoded samples
+// into memory it shares with the GPU process, which plays them with a real audio sink.
+//
+// The shared memory is a RemoteAudioRingHeader followed by `slotCount` slots of `slotFrames` frames each, 32-bit
+// float, interleaved. The web process fills slots in order and counts them in `written`; the GPU process plays them
+// in order, counts them in `consumed` and signals the stream's wake-up after each one. Both counters only grow.
+
+#if USE(GSTREAMER) && OS(WINDOWS)
+
+#include "GRefPtrGStreamer.h"
+#include <atomic>
+#include <gst/gst.h>
+#include <span>
+#include <wtf/Function.h>
+#include <wtf/Seconds.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/text/WTFString.h>
+
+namespace WebCore {
+
+struct RemoteAudioRingHeader {
+    std::atomic<uint64_t> written; // web process: slots filled
+    std::atomic<uint64_t> consumed; // GPU process: slots taken to play (or dropped by a flush)
+    std::atomic<uint64_t> flushTo; // web process: the GPU process drops slots before this one unplayed
+    std::atomic<int64_t> queuedNanoseconds; // GPU process: audio taken but not yet heard
+    uint64_t reserved[4];
+};
+static_assert(sizeof(RemoteAudioRingHeader) == 64);
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+
+struct RemoteAudioOutputParameters {
+    String role;
+    String deviceId;
+    uint32_t sampleRate { 0 };
+    uint32_t channels { 0 };
+    uint32_t slotFrames { 0 };
+    uint32_t slotCount { 0 };
+
+    static constexpr uint32_t bytesPerSample = sizeof(float);
+    static constexpr uint32_t maximumChannels = 8;
+    static constexpr uint32_t minimumSlots = 2;
+    static constexpr uint32_t maximumSlots = 16;
+
+    size_t slotBytes() const { return static_cast<size_t>(slotFrames) * channels * bytesPerSample; }
+    size_t memorySize() const { return sizeof(RemoteAudioRingHeader) + slotBytes() * slotCount; }
+    // Checked by both processes: the GPU process gets these from the web process.
+    bool isValid() const
+    {
+        return sampleRate >= 8000 && sampleRate <= 384000
+            && channels >= 1 && channels <= maximumChannels
+            && slotFrames >= 32 && slotFrames <= sampleRate
+            && slotCount >= minimumSlots && slotCount <= maximumSlots;
+    }
+};
+
+// One stream to the GPU process, made by a RemoteAudioOutputChannel. Usable from any thread.
+class RemoteAudioOutputStream : public ThreadSafeRefCounted<RemoteAudioOutputStream> {
+public:
+    virtual ~RemoteAudioOutputStream() = default;
+    virtual std::span<uint8_t> memory() = 0; // a RemoteAudioRingHeader, then the slots
+    virtual bool waitForWakeUp(Seconds) = 0; // true when the GPU process took a slot
+    virtual bool hasFailed() const = 0; // the GPU process couldn't open the stream
+    virtual void close() = 0;
+};
+
+// The web process's way to the GPU process, set by WebKit (WebProcess/GPU/media/RemoteAudioOutputChannelProxy).
+class RemoteAudioOutputChannel : public ThreadSafeRefCounted<RemoteAudioOutputChannel> {
+public:
+    virtual ~RemoteAudioOutputChannel() = default;
+    // Any thread. Null if no stream could be made.
+    virtual RefPtr<RemoteAudioOutputStream> open(const RemoteAudioOutputParameters&) = 0;
+};
+
+// Main thread. Called once per sink; returns null when sound should stay in this process.
+using RemoteAudioOutputChannelFactory = Function<RefPtr<RemoteAudioOutputChannel>()>;
+WEBCORE_EXPORT void setRemoteAudioOutputChannelFactory(RemoteAudioOutputChannelFactory&&);
+
+// Main thread. A sink that plays through the GPU process, or null when no factory is set (the GPU process itself,
+// or GLASS_REMOTE_AUDIO off).
+GstElement* /* (transfer floating) */ createRemoteAudioSinkIfEnabled(const String& role, const String& deviceId);
+
+} // namespace WebCore
+
+#endif // USE(GSTREAMER) && OS(WINDOWS)

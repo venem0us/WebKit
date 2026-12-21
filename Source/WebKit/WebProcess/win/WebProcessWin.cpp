@@ -28,10 +28,17 @@
 
 #include <WebCore/SharedBuffer.h>
 
+#if ENABLE(GPU_PROCESS) && USE(GSTREAMER)
+#include "RemoteAudioOutputChannelProxy.h"
+#endif
+
 namespace WebKit {
 
 void WebProcess::platformInitializeWebProcess(WebProcessCreationParameters&)
 {
+#if ENABLE(GPU_PROCESS) && USE(GSTREAMER)
+    installRemoteAudioOutputIfEnabled();
+#endif
 }
 
 void WebProcess::platformInitializeProcess(const AuxiliaryProcessInitializationParameters&)

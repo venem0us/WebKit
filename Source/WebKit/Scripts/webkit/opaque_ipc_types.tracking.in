@@ -491,6 +491,10 @@
     # GStreamer port on Windows: a read-only copy of one camera frame, sent from the GPU process to the web
     # process, which checks every plane against the mapped size before wrapping it.
     [NotSentFromWebContent] MessageParam RemoteCaptureSampleManager.VideoFrameAvailableGStreamer frameData
+
+    # GStreamer port on Windows: a sound stream's ring, allocated by the web process and played by the GPU process,
+    # which checks its size against the stream's parameters and treats the counters in it as untrusted.
+    [NeedsReview] MessageParam RemoteAudioOutputManager.OpenStream ring
     [DebugOnly] MessageParam WebPasteboardProxy.TestIPCSharedMemory handle
 }
 

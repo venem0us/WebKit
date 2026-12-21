@@ -115,6 +115,7 @@ class LibWebRTCCodecsProxy;
 class LocalAudioSessionRoutingArbitrator;
 class RemoteAudioDestinationManager;
 class RemoteAudioHardwareListenerProxy;
+class RemoteAudioOutputManager;
 class RemoteAudioMediaStreamTrackRendererInternalUnitManager;
 class RemoteAudioSessionProxy;
 class RemoteAudioSessionProxyManager;
@@ -319,6 +320,10 @@ private:
 #if ENABLE(WEB_AUDIO)
     RemoteAudioDestinationManager& remoteAudioDestinationManager() LIFETIME_BOUND;
 #endif
+// Glass: Windows (GStreamer) plays web pages' sound here (RemoteAudioOutputManager.h).
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    RemoteAudioOutputManager& remoteAudioOutputManager() LIFETIME_BOUND;
+#endif
 // Glass: Windows (GStreamer) captures cameras in the GPU process too.
 #if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
     UserMediaCaptureManagerProxy& userMediaCaptureManagerProxy() LIFETIME_BOUND;
@@ -411,6 +416,9 @@ private:
     const WebCore::ProcessIdentity m_webProcessIdentity;
 #if ENABLE(WEB_AUDIO)
     const std::unique_ptr<RemoteAudioDestinationManager> m_remoteAudioDestinationManager;
+#endif
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    std::unique_ptr<RemoteAudioOutputManager> m_remoteAudioOutputManager;
 #endif
     const RefPtr<RemoteSharedResourceCache> m_sharedResourceCache;
 #if ENABLE(VIDEO)
