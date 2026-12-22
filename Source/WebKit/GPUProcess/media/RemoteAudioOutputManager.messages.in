@@ -32,6 +32,7 @@
 ]
 messages -> RemoteAudioOutputManager {
     OpenStream(uint64_t streamID, String role, String deviceId, uint32_t sampleRate, uint32_t channels, uint32_t slotFrames, uint32_t slotCount, WebCore::SharedMemory::Handle ring, IPC::Semaphore wakeUp) -> (bool opened)
+    SetStreamDevice(uint64_t streamID, String deviceId)
     CloseStream(uint64_t streamID)
 }
 

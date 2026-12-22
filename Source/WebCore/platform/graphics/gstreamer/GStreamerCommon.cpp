@@ -1475,6 +1475,12 @@ bool gstApplyAudioSinkDevice(GstElement* audioSink, const GRefPtr<GstDevice>& de
 {
     bool changed = false;
 
+#if OS(WINDOWS)
+    // Glass: a sink that plays through the GPU process passes the device on; the GPU process opens it.
+    if (remoteAudioSinkSetDevice(audioSink, deviceId))
+        return true;
+#endif
+
     // Handle mixer-based audio sink: switch the mixer pipeline.
     if (WEBKIT_IS_AUDIO_SINK(audioSink))
         return webkitAudioSinkSetDevice(audioSink, deviceId, device);

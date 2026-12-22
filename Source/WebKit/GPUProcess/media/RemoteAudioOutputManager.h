@@ -27,7 +27,8 @@
 
 // Glass: plays the sound of a web process's pages, which can't open WASAPI themselves under a restricted token.
 // Each stream is a ring of slots in memory the web process shares (WebCore::RemoteAudioRingHeader), played here by
-// appsrc ! audioconvert ! audioresample ! the platform audio sink, from a feeder thread per stream.
+// appsrc ! audioconvert ! audioresample ! the platform audio sink (or the device the page chose), from a feeder
+// thread per stream. After a GPU process restart the web process opens its streams again with the same memory.
 
 #if ENABLE(GPU_PROCESS) && PLATFORM(WIN) && USE(GSTREAMER)
 
@@ -64,6 +65,7 @@ private:
     void didReceiveMessage(IPC::Connection&, IPC::Decoder&);
 
     void openStream(uint64_t streamID, String&& role, String&& deviceId, uint32_t sampleRate, uint32_t channels, uint32_t slotFrames, uint32_t slotCount, WebCore::SharedMemory::Handle&&, IPC::Semaphore&& wakeUp, CompletionHandler<void(bool)>&&);
+    void setStreamDevice(uint64_t streamID, String&& deviceId);
     void closeStream(uint64_t streamID);
 
     HashMap<uint64_t, std::unique_ptr<RemoteAudioOutput>> m_streams;

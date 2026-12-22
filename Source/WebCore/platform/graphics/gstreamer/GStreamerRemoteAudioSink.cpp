@@ -43,10 +43,63 @@ using namespace WebCore;
 GST_DEBUG_CATEGORY_STATIC(glass_remote_audio_sink_debug);
 #define GST_CAT_DEFAULT glass_remote_audio_sink_debug
 
-// How many of the base class's segments wait in shared memory for the GPU process. With GstAudioBaseSink's
-// default 10 ms segments, 4 slots let the GPU process run 40 ms ahead of this process; delay() reports them, so
-// the clock and lip sync account for them.
-static constexpr uint32_t remoteAudioSlotCount = 4;
+// What the sink and its ring buffer share. The ring buffer is made and acquired on streaming threads, while
+// setSinkId arrives on the main thread, so the device and the open stream sit behind a lock.
+class RemoteAudioSinkState : public ThreadSafeRefCounted<RemoteAudioSinkState> {
+public:
+    static Ref<RemoteAudioSinkState> create(Ref<RemoteAudioOutputChannel>&& channel, const String& role, const String& deviceId)
+    {
+        return adoptRef(*new RemoteAudioSinkState(WTF::move(channel), role, deviceId));
+    }
+
+    const Ref<RemoteAudioOutputChannel> channel;
+    const String role;
+
+    String deviceId() const
+    {
+        Locker locker { m_lock };
+        return m_deviceId.isolatedCopy();
+    }
+    void setStream(RefPtr<RemoteAudioOutputStream>&& stream)
+    {
+        Locker locker { m_lock };
+        m_stream = WTF::move(stream);
+    }
+    void setDevice(const String& deviceId)
+    {
+        RefPtr<RemoteAudioOutputStream> stream;
+        {
+            Locker locker { m_lock };
+            m_deviceId = deviceId.isolatedCopy();
+            stream = m_stream;
+        }
+        if (stream)
+            stream->setDevice(deviceId);
+    }
+
+private:
+    RemoteAudioSinkState(Ref<RemoteAudioOutputChannel>&& channel, const String& role, const String& deviceId)
+        : channel(WTF::move(channel))
+        , role(role.isolatedCopy())
+        , m_deviceId(deviceId.isolatedCopy())
+    {
+    }
+
+    mutable Lock m_lock;
+    String m_deviceId WTF_GUARDED_BY_LOCK(m_lock);
+    RefPtr<RemoteAudioOutputStream> m_stream WTF_GUARDED_BY_LOCK(m_lock);
+};
+
+namespace WebCore {
+
+uint32_t remoteAudioSlotCountForRole(const String& role)
+{
+    // With GstAudioBaseSink's default 10 ms segments: 40 ms ahead for Web Audio, 120 ms for media and speech.
+    // delay() reports what waits here, so the clock and lip sync account for it either way.
+    return role == "webaudio"_s ? 4 : 12;
+}
+
+} // namespace WebCore
 
 // ---- The ring buffer: the base class's segments are copied, in order, into the shared slots. ----
 
@@ -64,9 +117,7 @@ struct _GlassRemoteAudioRingBufferClass {
 };
 
 struct _GlassRemoteAudioRingBufferPrivate {
-    RefPtr<RemoteAudioOutputChannel> channel;
-    String role;
-    String deviceId;
+    RefPtr<RemoteAudioSinkState> state;
 
     RefPtr<RemoteAudioOutputStream> stream;
     RemoteAudioOutputParameters parameters;
@@ -163,7 +214,7 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     auto* self = reinterpret_cast<GlassRemoteAudioRingBuffer*>(ringBuffer);
     auto& priv = *self->priv;
 
-    if (spec->type != GST_AUDIO_RING_BUFFER_FORMAT_TYPE_RAW || GST_AUDIO_INFO_FORMAT(&spec->info) != GST_AUDIO_FORMAT_F32LE || !priv.channel)
+    if (spec->type != GST_AUDIO_RING_BUFFER_FORMAT_TYPE_RAW || GST_AUDIO_INFO_FORMAT(&spec->info) != GST_AUDIO_FORMAT_F32LE || !priv.state)
         return FALSE;
 
     auto bytesPerFrame = GST_AUDIO_INFO_BPF(&spec->info);
@@ -171,20 +222,21 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
         return FALSE;
 
     RemoteAudioOutputParameters parameters;
-    parameters.role = priv.role;
-    parameters.deviceId = priv.deviceId;
+    parameters.role = priv.state->role.isolatedCopy();
+    parameters.deviceId = priv.state->deviceId();
     parameters.sampleRate = GST_AUDIO_INFO_RATE(&spec->info);
     parameters.channels = GST_AUDIO_INFO_CHANNELS(&spec->info);
     parameters.slotFrames = spec->segsize / bytesPerFrame;
-    parameters.slotCount = remoteAudioSlotCount;
+    parameters.slotCount = remoteAudioSlotCountForRole(parameters.role);
     if (!parameters.isValid()) {
         GST_WARNING_OBJECT(self, "Can't play %u Hz, %u channels, %u frames a segment through the GPU process", parameters.sampleRate, parameters.channels, parameters.slotFrames);
         return FALSE;
     }
 
-    auto stream = priv.channel->open(parameters);
+    auto stream = priv.state->channel->open(parameters);
     if (!stream || stream->memory().size() < parameters.memorySize())
         return FALSE;
+    priv.state->setStream(stream.copyRef());
 
     ringBuffer->size = static_cast<gsize>(spec->segtotal) * spec->segsize;
     ringBuffer->memory = static_cast<guint8*>(g_malloc(ringBuffer->size));
@@ -203,7 +255,8 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
         ringBufferThread(self);
     }, ThreadType::Audio, Thread::QOS::UserInteractive);
 
-    GST_DEBUG_OBJECT(self, "Playing %u Hz, %u channels through the GPU process, %u slots of %u frames", priv.parameters.sampleRate, priv.parameters.channels, remoteAudioSlotCount, priv.parameters.slotFrames);
+    GST_DEBUG_OBJECT(self, "Playing %u Hz, %u channels through the GPU process, %u slots of %u frames (%s, device '%s')", priv.parameters.sampleRate, priv.parameters.channels, priv.parameters.slotCount, priv.parameters.slotFrames,
+        priv.parameters.role.utf8().data(), priv.parameters.deviceId.utf8().data());
     return TRUE;
 }
 
@@ -219,6 +272,8 @@ static gboolean ringBufferRelease(GstAudioRingBuffer* ringBuffer)
     }
     if (auto thread = std::exchange(priv.thread, nullptr))
         thread->waitForCompletion();
+    if (priv.state)
+        priv.state->setStream(nullptr);
     if (auto stream = std::exchange(priv.stream, nullptr))
         stream->close();
 
@@ -308,9 +363,7 @@ struct _GlassRemoteAudioSinkClass {
 };
 
 struct _GlassRemoteAudioSinkPrivate {
-    RefPtr<RemoteAudioOutputChannel> channel;
-    String role;
-    String deviceId;
+    RefPtr<RemoteAudioSinkState> state;
 };
 
 GType glass_remote_audio_sink_get_type(void);
@@ -324,9 +377,7 @@ static GstAudioRingBuffer* sinkCreateRingBuffer(GstAudioBaseSink* baseSink)
 {
     auto& sinkPriv = *reinterpret_cast<GlassRemoteAudioSink*>(baseSink)->priv;
     auto* ringBuffer = reinterpret_cast<GlassRemoteAudioRingBuffer*>(g_object_new(glass_remote_audio_ring_buffer_get_type(), nullptr));
-    ringBuffer->priv->channel = sinkPriv.channel;
-    ringBuffer->priv->role = sinkPriv.role.isolatedCopy();
-    ringBuffer->priv->deviceId = sinkPriv.deviceId.isolatedCopy();
+    ringBuffer->priv->state = sinkPriv.state;
     return GST_AUDIO_RING_BUFFER_CAST(ringBuffer);
 }
 
@@ -364,10 +415,21 @@ GstElement* createRemoteAudioSinkIfEnabled(const String& role, const String& dev
         return nullptr;
 
     auto* sink = reinterpret_cast<GlassRemoteAudioSink*>(g_object_new(glass_remote_audio_sink_get_type(), nullptr));
-    sink->priv->channel = WTF::move(channel);
-    sink->priv->role = role;
-    sink->priv->deviceId = deviceId;
+    sink->priv->state = RemoteAudioSinkState::create(channel.releaseNonNull(), role, deviceId);
     return GST_ELEMENT_CAST(sink);
+}
+
+bool remoteAudioSinkSetDevice(GstElement* element, const String& deviceId)
+{
+    if (!element || !G_TYPE_CHECK_INSTANCE_TYPE(element, glass_remote_audio_sink_get_type()))
+        return false;
+    auto& state = reinterpret_cast<GlassRemoteAudioSink*>(element)->priv->state;
+    if (!state)
+        return false;
+    GST_DEBUG_OBJECT(element, "Output device: '%s'", deviceId.utf8().data());
+    // The next stream opens on it too (a format change re-acquires the ring buffer).
+    state->setDevice(deviceId);
+    return true;
 }
 
 } // namespace WebCore

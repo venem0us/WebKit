@@ -42,6 +42,7 @@
 #include <wtf/Function.h>
 #include <wtf/Seconds.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/ThreadSafeWeakPtr.h>
 #include <wtf/text/WTFString.h>
 
 namespace WebCore {
@@ -81,15 +82,21 @@ struct RemoteAudioOutputParameters {
     }
 };
 
-// One stream to the GPU process, made by a RemoteAudioOutputChannel. Usable from any thread.
-class RemoteAudioOutputStream : public ThreadSafeRefCounted<RemoteAudioOutputStream> {
+// One stream to the GPU process, made by a RemoteAudioOutputChannel. Usable from any thread. If the GPU process
+// ends, WebKit opens the stream again in the new one with the same memory, so the ring buffer only sees a pause.
+class RemoteAudioOutputStream : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<RemoteAudioOutputStream> {
 public:
     virtual ~RemoteAudioOutputStream() = default;
     virtual std::span<uint8_t> memory() = 0; // a RemoteAudioRingHeader, then the slots
     virtual bool waitForWakeUp(Seconds) = 0; // true when the GPU process took a slot
     virtual bool hasFailed() const = 0; // the GPU process couldn't open the stream
+    virtual void setDevice(const String& deviceId) = 0; // play on another output device (empty: the default one)
     virtual void close() = 0;
 };
+
+// How many segments wait in shared memory for the GPU process, by sink role. Web Audio keeps it short for latency;
+// media gets more room, so a web process that runs late now and then doesn't make the GPU process play silence.
+uint32_t remoteAudioSlotCountForRole(const String& role);
 
 // The web process's way to the GPU process, set by WebKit (WebProcess/GPU/media/RemoteAudioOutputChannelProxy).
 class RemoteAudioOutputChannel : public ThreadSafeRefCounted<RemoteAudioOutputChannel> {
@@ -106,6 +113,9 @@ WEBCORE_EXPORT void setRemoteAudioOutputChannelFactory(RemoteAudioOutputChannelF
 // Main thread. A sink that plays through the GPU process, or null when no factory is set (the GPU process itself,
 // or GLASS_REMOTE_AUDIO off).
 GstElement* /* (transfer floating) */ createRemoteAudioSinkIfEnabled(const String& role, const String& deviceId);
+
+// If `element` is a remote sink, moves it (and its open stream) to `deviceId` and returns true (setSinkId).
+bool remoteAudioSinkSetDevice(GstElement*, const String& deviceId);
 
 } // namespace WebCore
 

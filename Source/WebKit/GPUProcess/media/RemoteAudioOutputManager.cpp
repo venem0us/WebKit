@@ -35,6 +35,7 @@
 #include <WebCore/GStreamerRemoteAudioSink.h>
 #include <gst/app/gstappsrc.h>
 #include <gst/audio/audio.h>
+#include <gst/audio/gstaudiobasesink.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -60,14 +61,33 @@ public:
         return output;
     }
 
+    // setSinkId: the same stream (memory, wake-up, position) played by a new pipeline on another device. Falls back
+    // to the default device if that one can't be opened, so the web process's clock keeps going.
+    static std::unique_ptr<RemoteAudioOutput> moveToDevice(std::unique_ptr<RemoteAudioOutput>&& old, String&& deviceId)
+    {
+        old->stop();
+        auto parameters = old->m_parameters;
+        Ref memory = old->m_memory;
+        auto wakeUp = WTF::move(old->m_wakeUp);
+        old = nullptr;
+
+        parameters.deviceId = WTF::move(deviceId);
+        auto output = std::unique_ptr<RemoteAudioOutput>(new RemoteAudioOutput(parameters, memory.copyRef(), WTF::move(wakeUp)));
+        if (output->start())
+            return output;
+        if (parameters.deviceId.isEmpty())
+            return nullptr;
+        RELEASE_LOG_ERROR(Media, "RemoteAudioOutput: couldn't play on the chosen output device; using the default one");
+        output->stop();
+        wakeUp = WTF::move(output->m_wakeUp);
+        output = nullptr;
+        parameters.deviceId = { };
+        return create(parameters, WTF::move(memory), WTF::move(wakeUp));
+    }
+
     ~RemoteAudioOutput()
     {
-        m_quit = true;
-        // Unblocks a push waiting for room, then the thread sees m_quit.
-        if (m_pipeline)
-            gst_element_set_state(m_pipeline.get(), GST_STATE_NULL);
-        if (m_thread)
-            m_thread->waitForCompletion();
+        stop();
     }
 
 private:
@@ -85,17 +105,71 @@ private:
         return m_memory->span().subspan(sizeof(RemoteAudioRingHeader) + (index % m_parameters.slotCount) * slotBytes, slotBytes);
     }
 
+    void stop()
+    {
+        m_quit = true;
+        // Unblocks a push waiting for room, then the thread sees m_quit.
+        if (m_pipeline)
+            gst_element_set_state(m_pipeline.get(), GST_STATE_NULL);
+        if (auto thread = std::exchange(m_thread, nullptr))
+            thread->waitForCompletion();
+        m_appSource = nullptr;
+        m_pipeline = nullptr;
+    }
+
+    // Never the remote sink: no channel factory is set in this process.
+    GstElement* createSink()
+    {
+        GstElement* sink = nullptr;
+#if ENABLE(MEDIA_STREAM)
+        if (!m_parameters.deviceId.isEmpty()) {
+            // The web process names devices by the same persistent IDs this process lists.
+            auto [resolvedId, device] = gstResolveAudioOutputDevice(m_parameters.deviceId);
+            if (device)
+                sink = createPlatformAudioSink(m_parameters.role, resolvedId, device);
+            if (!sink)
+                RELEASE_LOG_ERROR(Media, "RemoteAudioOutput: the chosen output device isn't there; using the default one");
+        }
+#endif
+        if (!sink)
+            sink = createPlatformAudioSink(m_parameters.role);
+        if (!sink)
+            return nullptr;
+
+        // As the web process's own sinks do: Web Audio keeps a short device buffer (AudioDestinationGStreamer's
+        // 50 ms), and WASAPI errors don't stop the stream (createAutoAudioSink sets that on its own child).
+        bool webAudio = m_parameters.role == "webaudio"_s;
+        auto configure = [](GObject* object, bool webAudio) {
+            if (webAudio && GST_IS_AUDIO_BASE_SINK(object))
+                g_object_set(object, "buffer-time", static_cast<gint64>(50000), nullptr);
+            if (g_object_class_find_property(G_OBJECT_GET_CLASS(object), "continue-on-error"))
+                g_object_set(object, "continue-on-error", TRUE, nullptr);
+        };
+        if (GST_IS_BIN(sink)) {
+            g_signal_connect(sink, "child-added", G_CALLBACK(+[](GstChildProxy*, GObject* object, gchar*, gpointer webAudio) {
+                if (GST_IS_AUDIO_BASE_SINK(object) && webAudio)
+                    g_object_set(object, "buffer-time", static_cast<gint64>(50000), nullptr);
+            }), GINT_TO_POINTER(webAudio));
+        } else
+            configure(G_OBJECT(sink), webAudio);
+        return sink;
+    }
+
     bool start()
     {
         if (!ensureGStreamerInitialized())
             return false;
 
+        // A stream opened again (GPU process restart, other device) carries on from where the last one stopped.
+        auto& ring = header();
+        m_consumed = std::min(ring.consumed.load(std::memory_order_acquire), ring.written.load(std::memory_order_acquire));
+        m_quit = false;
+
         m_pipeline = gst_pipeline_new("remote-audio-output");
         m_appSource = makeGStreamerElement("appsrc"_s);
         auto* converter = makeGStreamerElement("audioconvert"_s);
         auto* resampler = makeGStreamerElement("audioresample"_s);
-        // Never the remote sink: no channel factory is set in this process. The device choice comes in M1.
-        auto* sink = createPlatformAudioSink(m_parameters.role);
+        auto* sink = createSink();
         if (!m_pipeline || !m_appSource || !converter || !resampler || !sink)
             return false;
 
@@ -232,6 +306,23 @@ void RemoteAudioOutputManager::openStream(uint64_t streamID, String&& role, Stri
     }
     m_streams.add(streamID, WTF::move(output));
     completionHandler(true);
+}
+
+void RemoteAudioOutputManager::setStreamDevice(uint64_t streamID, String&& deviceId)
+{
+    // A stream that just closed or failed to open isn't an error: the web process may not know yet.
+    if (!decltype(m_streams)::isValidKey(streamID))
+        return;
+    auto it = m_streams.find(streamID);
+    if (it == m_streams.end())
+        return;
+    auto output = RemoteAudioOutput::moveToDevice(WTF::move(it->value), WTF::move(deviceId));
+    if (output)
+        m_streams.set(streamID, WTF::move(output));
+    else {
+        RELEASE_LOG_ERROR(Media, "RemoteAudioOutputManager: couldn't play a stream on any output device");
+        m_streams.remove(streamID);
+    }
 }
 
 void RemoteAudioOutputManager::closeStream(uint64_t streamID)
