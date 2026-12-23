@@ -256,7 +256,7 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     }, ThreadType::Audio, Thread::QOS::UserInteractive);
 
     GST_DEBUG_OBJECT(self, "Playing %u Hz, %u channels through the GPU process, %u slots of %u frames (%s, device '%s')", priv.parameters.sampleRate, priv.parameters.channels, priv.parameters.slotCount, priv.parameters.slotFrames,
-        priv.parameters.role.utf8().data(), priv.parameters.deviceId.utf8().data());
+        makeUTF8CString(priv.parameters.role).legacyCStringPointer(), makeUTF8CString(priv.parameters.deviceId).legacyCStringPointer());
     return TRUE;
 }
 
@@ -426,7 +426,7 @@ bool remoteAudioSinkSetDevice(GstElement* element, const String& deviceId)
     auto& state = reinterpret_cast<GlassRemoteAudioSink*>(element)->priv->state;
     if (!state)
         return false;
-    GST_DEBUG_OBJECT(element, "Output device: '%s'", deviceId.utf8().data());
+    GST_DEBUG_OBJECT(element, "Output device: '%s'", makeUTF8CString(deviceId).legacyCStringPointer());
     // The next stream opens on it too (a format change re-acquires the ring buffer).
     state->setDevice(deviceId);
     return true;
