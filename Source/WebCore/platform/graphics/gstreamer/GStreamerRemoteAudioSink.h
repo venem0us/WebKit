@@ -69,6 +69,9 @@ struct RemoteAudioOutputParameters {
     static constexpr uint32_t maximumChannels = 8;
     static constexpr uint32_t minimumSlots = 2;
     static constexpr uint32_t maximumSlots = 16;
+    // How far ahead of what is heard the GPU process may hold sound (in its own pipeline and device buffer), in
+    // slots. It feeds no further, so the delay the web side reports stays small and its ring buffer can cover it.
+    static constexpr uint32_t gpuQueueSlots = 5;
 
     size_t slotBytes() const { return static_cast<size_t>(slotFrames) * channels * bytesPerSample; }
     size_t memorySize() const { return sizeof(RemoteAudioRingHeader) + slotBytes() * slotCount; }

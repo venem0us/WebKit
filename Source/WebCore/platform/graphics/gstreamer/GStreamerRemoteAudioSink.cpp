@@ -233,6 +233,14 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
         return FALSE;
     }
 
+    // The sink writes each sample at (its clock + delay), and delay() counts the slots plus what the GPU process
+    // holds. Writes that land before what has been handed over are dropped, so the ring buffer must be longer than
+    // that delay: Web Audio asks for 50 ms, less than its 4 slots plus the GPU process's queue, and its sound was
+    // all dropped. A longer ring doesn't add latency: the sink still writes at clock + delay.
+    auto neededSegments = static_cast<gint>(parameters.slotCount + RemoteAudioOutputParameters::gpuQueueSlots + 2);
+    if (spec->segtotal < neededSegments)
+        spec->segtotal = neededSegments;
+
     auto stream = priv.state->channel->open(parameters);
     if (!stream || stream->memory().size() < parameters.memorySize())
         return FALSE;

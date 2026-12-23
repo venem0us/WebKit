@@ -201,9 +201,25 @@ private:
     {
         auto& ring = header();
         auto slotBytes = m_parameters.slotBytes();
+        auto slotDuration = Seconds(static_cast<double>(m_parameters.slotFrames) / m_parameters.sampleRate);
+        auto aheadLimit = gst_util_uint64_scale(static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots, GST_SECOND, m_parameters.sampleRate);
         uint64_t pushedFrames = 0;
 
         while (!m_quit) {
+            // Feed no further than gpuQueueSlots ahead of what is heard. Left alone, appsrc and the device sink's own
+            // ring buffer (WASAPI's holds 500 ms) fill up; the web side counts all of it as delay, more than its ring
+            // buffer covers, and the sink then drops what it writes: all of Web Audio, and half a second after
+            // every seek or loop. Without a position (none reported), only appsrc's own limit holds it back.
+            if (pushedFrames >= static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots) {
+                gint64 heard = 0;
+                bool known = gst_element_query_position(m_pipeline.get(), GST_FORMAT_TIME, &heard) && heard >= 0;
+                auto pushedEnd = gst_util_uint64_scale(pushedFrames, GST_SECOND, m_parameters.sampleRate);
+                if (known && pushedEnd > static_cast<uint64_t>(heard) + aheadLimit) {
+                    sleep(slotDuration / 2);
+                    continue;
+                }
+            }
+
             // The web process writes these; never trust them to be sane.
             uint64_t written = ring.written.load(std::memory_order_acquire);
             if (written < m_consumed)
