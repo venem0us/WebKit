@@ -95,9 +95,10 @@ public:
                 if (opened)
                     return;
                 RefPtr protectedThis = weakThis.get();
-                // A refusal from a connection this stream has left (a closing GPU process cancels its replies with
-                // false) doesn't count.
-                if (!protectedThis || !protectedThis->isOpenOn(connection))
+                // A refusal from a connection this stream has left, or from one that has closed, doesn't count: a
+                // closing GPU process cancels its replies with false (the connection is already invalid by then),
+                // before the stream moves to the new GPU process, which reopens it.
+                if (!protectedThis || !connection->isValid() || !protectedThis->isOpenOn(connection))
                     return;
                 RELEASE_LOG_ERROR(Media, "RemoteAudioOutputChannelProxy: the GPU process couldn't play a stream");
                 protectedThis->m_failed = true;
