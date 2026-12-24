@@ -1853,6 +1853,11 @@ GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
         return nullptr;
 
     auto role = player->isVideoPlayer() ? "video"_s : "music"_s;
+#if OS(WINDOWS)
+    // Glass: live sound gets the remote audio sink's short buffers (GStreamerRemoteAudioSink.h). WASAPI has no roles.
+    if (isMediaStreamPlayer())
+        role = "call"_s;
+#endif
     GstElement* audioSink = nullptr;
 
 #if ENABLE(MEDIA_STREAM)

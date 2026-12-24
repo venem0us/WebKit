@@ -38,6 +38,11 @@
 #include <gst/audio/gstaudiobasesink.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
+#include <wtf/win/Win32Handle.h>
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 #define MESSAGE_CHECK(assertion, message) MESSAGE_CHECK_WITH_MESSAGE_BASE(assertion, &connection->connection(), message)
 #define MESSAGE_CHECK_COMPLETION(assertion, completion) MESSAGE_CHECK_COMPLETION_BASE(assertion, connection->connection(), completion)
@@ -215,12 +220,30 @@ private:
         return ringBuffer && gst_audio_ring_buffer_start(ringBuffer);
     }
 
+    // A pause of the feeder. Not WTF::sleep(): on Windows it waits whole milliseconds and spins for the rest, up to
+    // 1 ms of CPU each time, and this runs a few hundred times a second for every stream.
+    static void waitFor(HANDLE timer, Seconds duration)
+    {
+        LARGE_INTEGER due;
+        due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(duration.microseconds() * 10));
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, INFINITE);
+        else
+            Sleep(std::max<DWORD>(1, static_cast<DWORD>(duration.milliseconds())));
+    }
+
     void feed()
     {
+        // High resolution needs Windows 10 1803; an ordinary timer is only less exact.
+        HANDLE timerHandle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!timerHandle)
+            timerHandle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
+        auto timer = Win32Handle::adopt(timerHandle);
         auto& ring = header();
         auto slotBytes = m_parameters.slotBytes();
         auto slotDuration = Seconds(static_cast<double>(m_parameters.slotFrames) / m_parameters.sampleRate);
-        auto aheadLimit = gst_util_uint64_scale(static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots, GST_SECOND, m_parameters.sampleRate);
+        auto aheadLimitFrames = static_cast<uint64_t>(m_parameters.slotFrames) * m_parameters.gpuQueueSlots();
+        auto aheadLimit = gst_util_uint64_scale(aheadLimitFrames, GST_SECOND, m_parameters.sampleRate);
         uint64_t pushedFrames = 0;
         bool deviceStarted = false;
 
@@ -230,16 +253,16 @@ private:
             // as delay, more than its ring buffer covers, and the sink then drops what it writes: all of Web Audio,
             // and half a second after every seek or loop. Without a position (none reported), only appsrc's own
             // limit holds it back.
-            if (pushedFrames >= static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots) {
+            if (pushedFrames >= aheadLimitFrames) {
                 gint64 heard = 0;
                 bool known = gst_element_query_position(m_pipeline.get(), GST_FORMAT_TIME, &heard) && heard >= 0;
-                auto pushedEnd = gst_util_uint64_scale(pushedFrames, GST_SECOND, m_parameters.sampleRate);
-                if (known && pushedEnd > static_cast<uint64_t>(heard) + aheadLimit) {
+                auto nextEnd = gst_util_uint64_scale(pushedFrames + m_parameters.slotFrames, GST_SECOND, m_parameters.sampleRate);
+                if (known && nextEnd > static_cast<uint64_t>(heard) + aheadLimit) {
                     // GstAudioBaseSink starts its ring buffer (and so the position) only once that buffer is full,
                     // which this limit never lets happen: start it as soon as the pipeline plays.
                     if (!deviceStarted && !heard)
                         deviceStarted = startDeviceRingBuffer();
-                    sleep(slotDuration / 2);
+                    waitFor(timer.get(), slotDuration / 2);
                     continue;
                 }
             }

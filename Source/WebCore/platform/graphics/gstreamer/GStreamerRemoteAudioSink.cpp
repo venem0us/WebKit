@@ -94,9 +94,9 @@ namespace WebCore {
 
 uint32_t remoteAudioSlotCountForRole(const String& role)
 {
-    // With GstAudioBaseSink's default 10 ms segments: 40 ms ahead for Web Audio, 120 ms for media and speech.
-    // delay() reports what waits here, so the clock and lip sync account for it either way.
-    return role == "webaudio"_s ? 4 : 12;
+    // With GstAudioBaseSink's default 10 ms segments: 20 ms ahead for Web Audio and calls, 120 ms for media and
+    // speech. delay() reports what waits here, so the clock and lip sync account for it either way.
+    return role == "webaudio"_s || role == "call"_s ? 2 : 12;
 }
 
 } // namespace WebCore
@@ -180,8 +180,13 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
             continue;
         }
 
+        // Checked before each slot: a flush pauses first, and a slot handed over after it would count as new sound.
+        auto isRunning = [&priv] {
+            Locker locker { priv.lock };
+            return priv.running;
+        };
         uint64_t written = priv.written.load(std::memory_order_relaxed);
-        while (written - std::min(written, header.consumed.load(std::memory_order_acquire)) < priv.parameters.slotCount) {
+        while (written - std::min(written, header.consumed.load(std::memory_order_acquire)) < priv.parameters.slotCount && isRunning()) {
             gint segment;
             guint8* data;
             gint length;
@@ -235,11 +240,14 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
 
     // The sink writes each sample at (its clock + delay), and delay() counts the slots plus what the GPU process
     // holds. Writes that land before what has been handed over are dropped, so the ring buffer must be longer than
-    // that delay: Web Audio asks for 50 ms, less than its 4 slots plus the GPU process's queue, and its sound was
+    // that delay: Web Audio asks for 50 ms, less than its slots plus the GPU process's queue, and its sound was
     // all dropped. A longer ring doesn't add latency: the sink still writes at clock + delay.
-    auto neededSegments = static_cast<gint>(parameters.slotCount + RemoteAudioOutputParameters::gpuQueueSlots + 2);
+    auto neededSegments = static_cast<gint>(parameters.delaySlots() + 2);
     if (spec->segtotal < neededSegments)
         spec->segtotal = neededSegments;
+    // What a live pipeline (Web Audio, calls) waits before playing: that delay and one segment to be in time. Left
+    // unset, it is the whole ring buffer.
+    spec->seglatency = static_cast<gint>(parameters.delaySlots() + 1);
 
     auto stream = priv.state->channel->open(parameters);
     if (!stream || stream->memory().size() < parameters.memorySize())
@@ -334,7 +342,14 @@ static guint ringBufferDelay(GstAudioRingBuffer* ringBuffer)
     // Frames handed over but not heard yet: the slots the GPU process hasn't taken, plus what it has queued.
     auto& header = ringHeader(priv);
     uint64_t written = priv.written.load(std::memory_order_relaxed);
-    uint64_t pending = written - std::min(written, header.consumed.load(std::memory_order_acquire));
+    // Nothing handed over since the last flush: what still waits was thrown away, and the next sound is due at the
+    // ring buffer's position. Counting the old sound here put the clock behind that position, and the first 190 ms
+    // after every seek or loop came too late and was dropped. Once new sound is handed over, the clock stands still
+    // until the GPU process has played what it holds (a GstClock never goes back).
+    uint64_t flushedTo = header.flushTo.load(std::memory_order_relaxed);
+    if (written <= flushedTo)
+        return 0;
+    uint64_t pending = written - std::min(written, std::max(flushedTo, header.consumed.load(std::memory_order_acquire)));
     uint64_t frames = pending * priv.parameters.slotFrames;
     int64_t queued = header.queuedNanoseconds.load(std::memory_order_relaxed);
     if (queued > 0)

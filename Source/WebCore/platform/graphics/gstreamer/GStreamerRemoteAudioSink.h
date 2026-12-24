@@ -69,9 +69,13 @@ struct RemoteAudioOutputParameters {
     static constexpr uint32_t maximumChannels = 8;
     static constexpr uint32_t minimumSlots = 2;
     static constexpr uint32_t maximumSlots = 16;
+    // Web Audio and calls trade some safety against late processes for a shorter path to the speakers.
+    bool isLowLatency() const { return role == "webaudio"_s || role == "call"_s; }
     // How far ahead of what is heard the GPU process may hold sound (in its own pipeline and device buffer), in
     // slots. It feeds no further, so the delay the web side reports stays small and its ring buffer can cover it.
-    static constexpr uint32_t gpuQueueSlots = 6;
+    uint32_t gpuQueueSlots() const { return isLowLatency() ? 4 : 6; }
+    // The most that can wait between the web side's ring buffer and the speakers, in slots.
+    uint32_t delaySlots() const { return slotCount + gpuQueueSlots(); }
 
     size_t slotBytes() const { return static_cast<size_t>(slotFrames) * channels * bytesPerSample; }
     size_t memorySize() const { return sizeof(RemoteAudioRingHeader) + slotBytes() * slotCount; }
@@ -97,7 +101,7 @@ public:
     virtual void close() = 0;
 };
 
-// How many segments wait in shared memory for the GPU process, by sink role. Web Audio keeps it short for latency;
+// How many segments wait in shared memory for the GPU process, by sink role. Web Audio and calls keep it short;
 // media gets more room, so a web process that runs late now and then doesn't make the GPU process play silence.
 uint32_t remoteAudioSlotCountForRole(const String& role);
 
