@@ -289,7 +289,34 @@ public:
         }
 
         m_hasPushedInitialSample = true;
-        gst_app_src_push_sample(GST_APP_SRC(m_src.get()), sample.get());
+        if (gst_app_src_push_sample(GST_APP_SRC(m_src.get()), sample.get()) == GST_FLOW_FLUSHING) {
+            m_needsDiscont = true;
+            restartStreamingTaskIfNeeded();
+        }
+    }
+
+    void restartStreamingTaskIfNeeded()
+    {
+        // When a live source goes from PLAYING to PAUSED and straight back, its streaming thread may see the interrupted
+        // create() only once the source is live again. GstBaseSrc then takes the interruption for a flush and pauses the task
+        // for good, and appsrc refuses every sample from then on. appsrc leaves that state when the task runs again.
+        {
+            auto locker = GstObjectLocker(m_src.get());
+            if (GST_STATE(m_src.get()) != GST_STATE_PLAYING)
+                return;
+        }
+
+        GRefPtr pad = adoptGRef(gst_element_get_static_pad(m_src.get(), "src"));
+        GRefPtr<GstTask> task;
+        {
+            auto locker = GstObjectLocker(pad.get());
+            task = GST_PAD_TASK(pad.get());
+        }
+        if (!task || gst_task_get_state(task.get()) != GST_TASK_PAUSED)
+            return;
+
+        GST_DEBUG_OBJECT(m_src.get(), "Streaming task stopped by a quick pause, starting it again");
+        gst_task_start(task.get());
     }
 
     void trackStarted(MediaStreamTrackPrivate&) final { };
