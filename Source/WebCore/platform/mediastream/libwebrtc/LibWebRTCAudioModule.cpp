@@ -35,6 +35,10 @@
 #include "IncomingAudioMediaStreamTrackRendererUnit.h"
 #endif
 
+#if OS(WINDOWS)
+#include "HighResolutionTimersWin.h"
+#endif
+
 namespace WebCore {
 
 LibWebRTCAudioModule::LibWebRTCAudioModule()
@@ -63,6 +67,9 @@ int32_t LibWebRTCAudioModule::StartPlayout()
         return 0;
 
     m_isPlaying = true;
+#if OS(WINDOWS)
+    beginHighResolutionTimers();
+#endif
     callOnMainThread([this, protectedThis = Ref { *this }] {
         m_logTimer.startRepeating(logTimerInterval);
     });
@@ -81,7 +88,11 @@ int32_t LibWebRTCAudioModule::StopPlayout()
 {
     RELEASE_LOG(WebRTC, "LibWebRTCAudioModule::StopPlayout %d", m_isPlaying.load());
 
-    m_isPlaying = false;
+    [[maybe_unused]] bool wasPlaying = m_isPlaying.exchange(false);
+#if OS(WINDOWS)
+    if (wasPlaying)
+        endHighResolutionTimers();
+#endif
     callOnMainThread([this, protectedThis = Ref { *this }] {
         m_logTimer.stop();
     });
@@ -99,16 +110,25 @@ const unsigned frameLengthMs = 1000 * LibWebRTCAudioFormat::chunkSampleCount / L
 const unsigned pollInterval = LibWebRTCAudioModule::PollSamplesCount * frameLengthMs;
 const unsigned channels = 2;
 
+// How far behind its schedule polling may be and still make up for it.
+static constexpr Seconds maximumPollingLateness = 100_ms;
+
 Seconds LibWebRTCAudioModule::computeDelayUntilNextPolling()
 {
     auto now = MonotonicTime::now();
-    auto delayUntilNextPolling = m_pollingTime + Seconds::fromMilliseconds(pollInterval) - now;
-    if (delayUntilNextPolling.milliseconds() < 0) {
-        m_timeSpent = (now - m_pollingTime).milliseconds();
-        delayUntilNextPolling = 0_s;
-    }
-    m_pollingTime = now + delayUntilNextPolling;
-    return delayUntilNextPolling;
+    auto previousPollingTime = m_pollingTime;
+    m_pollingTime += Seconds::fromMilliseconds(pollInterval);
+    if (m_pollingTime >= now)
+        return m_pollingTime - now;
+
+    m_timeSpent = (now - previousPollingTime).milliseconds();
+
+    // Keep to the schedule when a poll is late, so that the next ones follow at once until they caught up. Starting over
+    // from now each time would pull less audio than arrives, and the receive buffer would grow for as long as polls are
+    // late. After a long stall, don't pull a burst: start over.
+    if (now - m_pollingTime > maximumPollingLateness)
+        m_pollingTime = now;
+    return 0_s;
 }
 
 void LibWebRTCAudioModule::pollAudioData()

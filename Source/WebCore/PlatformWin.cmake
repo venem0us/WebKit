@@ -109,6 +109,7 @@ list(APPEND WebCore_SOURCES
     platform/win/CursorWin.cpp
     platform/win/DragDataWin.cpp
     platform/win/GDIUtilities.cpp
+    platform/win/HighResolutionTimersWin.cpp
     platform/win/KeyEventWin.cpp
     platform/win/LoggingWin.cpp
     platform/win/MIMETypeRegistryWin.cpp
