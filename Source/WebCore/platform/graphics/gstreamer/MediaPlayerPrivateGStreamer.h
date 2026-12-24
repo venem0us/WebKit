@@ -52,6 +52,7 @@
 #include <wtf/Forward.h>
 #include <wtf/Lock.h>
 #include <wtf/LoggerHelper.h>
+#include <wtf/MonotonicTime.h>
 #include <wtf/NativePromise.h>
 #include <wtf/OptionSet.h>
 #include <wtf/RefCounted.h>
@@ -445,6 +446,8 @@ protected:
     void unscheduleLoopWrap();
     void cancelLoopIteration();
     void installAudioSinkLoopProbe();
+    void installStreamAudioBacklogProbe();
+    bool shouldDropStreamAudioBuffer(const GRefPtr<GstPad>&, GstBuffer*);
     bool m_isSegmentSeekAllowed { true };
 
     // Must reflect whether the last successfull call to gst_element_set_state() was for PLAYING.
@@ -477,6 +480,15 @@ protected:
     GRefPtr<GstClockEntry> m_loopWrapClockId;
     GstClockTime m_loopWrapLatency { 0 };
     RefPtr<PadProbeHandle<MediaPlayerPrivateGStreamer>> m_audioSinkLoopProbe;
+
+    // Used only by the audio sink's streaming thread once the probe is installed.
+    struct StreamAudioBacklog {
+        MonotonicTime measuringSince;
+        uint64_t leastWaitingSamples { 0 };
+        uint64_t samplesToDrop { 0 };
+    };
+    StreamAudioBacklog m_streamAudioBacklog;
+    RefPtr<PadProbeHandle<MediaPlayerPrivateGStreamer>> m_streamAudioBacklogProbe;
     bool m_isReportingLoopWrap { false };
     bool m_isInitialPrimingSeekPending { false };
     SeekTarget m_seekTarget;

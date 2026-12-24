@@ -86,6 +86,7 @@
 
 #include <cstring>
 #include <glib.h>
+#include <gst/audio/audio.h>
 #include <gst/audio/streamvolume.h>
 #include <gst/gst.h>
 #include <gst/pbutils/missing-plugins.h>
@@ -305,6 +306,7 @@ void MediaPlayerPrivateGStreamer::tearDown(bool clearMediaPlayer)
         cancelLoopIteration();
         uninstallVideoSinkStatsProbe();
         m_audioSinkLoopProbe = nullptr;
+        m_streamAudioBacklogProbe = nullptr;
         m_videoSink = nullptr;
         m_audioSink = nullptr;
         m_textSink = nullptr;
@@ -4058,6 +4060,8 @@ void MediaPlayerPrivateGStreamer::createGSTPlayBin(const URL& url)
 
     g_object_set(m_pipeline.get(), "audio-sink", m_audioSink.get(), "video-sink", createVideoSink(), nullptr);
     installAudioSinkLoopProbe();
+    if (isMediaStream)
+        installStreamAudioBacklogProbe();
 
     setPlaybackFlags(isMediaStream);
 
@@ -5465,6 +5469,114 @@ void MediaPlayerPrivateGStreamer::installAudioSinkLoopProbe()
         player->handleSinkEvent(gst_pad_probe_info_get_event(info));
         return GST_PAD_PROBE_OK;
     });
+}
+
+void MediaPlayerPrivateGStreamer::installStreamAudioBacklogProbe()
+{
+    m_streamAudioBacklogProbe = nullptr;
+    m_streamAudioBacklog = { };
+    if (!m_audioSink)
+        return;
+
+    // Probe the sink itself, not the bin around it: the bin has a queue, and the sink writes its buffer on the thread behind
+    // that queue.
+    GstElement* audioSink = m_audioSink.get();
+#if ENABLE(WEB_AUDIO)
+    if (m_audioSourceProvider && audioSink == m_audioSourceProvider->audioSinkBin()) {
+        if (auto* platformAudioSink = m_audioSourceProvider->platformAudioSink())
+            audioSink = platformAudioSink;
+    }
+#endif
+    GRefPtr pad = adoptGRef(gst_element_get_static_pad(audioSink, "sink"));
+    if (!pad)
+        return;
+
+    m_streamAudioBacklogProbe = PadProbeHandle<MediaPlayerPrivateGStreamer>::create(*this, WTF::move(pad), GST_PAD_PROBE_TYPE_BUFFER, [](const auto& player, const auto& sinkPad, auto info) -> GstPadProbeReturn {
+        return player->shouldDropStreamAudioBuffer(sinkPad, GST_PAD_PROBE_INFO_BUFFER(info)) ? GST_PAD_PROBE_DROP : GST_PAD_PROBE_OK;
+    });
+}
+
+// A MediaStream plays without clock synchronization, so its audio sink adds every buffer behind the sound that is still waiting
+// in its ring buffer. What piles up while the pipeline starts, or after a stall, would delay the stream for as long as it plays.
+// The least sound that was waiting when a buffer arrived, over a second, is what the arrival jitter doesn't need: drop the
+// excess once.
+bool MediaPlayerPrivateGStreamer::shouldDropStreamAudioBuffer(const GRefPtr<GstPad>& sinkPad, GstBuffer* buffer)
+{
+#if GST_CHECK_VERSION(1, 26, 0)
+    static constexpr auto measuringTime = 1_s;
+    static constexpr auto maximumBacklog = 60_ms;
+    static constexpr auto targetBacklog = 40_ms;
+
+    // autoaudiosink creates its real sink late and can replace it, so look for it every time.
+    GRefPtr<GstPad> pad = sinkPad;
+    while (pad && GST_IS_GHOST_PAD(pad.get()))
+        pad = adoptGRef(gst_ghost_pad_get_target(GST_GHOST_PAD(pad.get())));
+    if (!pad)
+        return false;
+
+    GRefPtr element = adoptGRef(gst_pad_get_parent_element(pad.get()));
+    if (!element || !GST_IS_AUDIO_BASE_SINK(element.get()))
+        return false;
+
+    auto* sink = GST_AUDIO_BASE_SINK(element.get());
+    uint64_t samplesPerSegment = 0;
+    uint64_t playedSegments = 0;
+    unsigned rate = 0;
+    unsigned bytesPerFrame = 0;
+    {
+        auto locker = GstObjectLocker(sink);
+        auto* ringBuffer = sink->ringbuffer;
+        if (ringBuffer && gst_audio_ring_buffer_is_acquired(ringBuffer)) {
+            samplesPerSegment = ringBuffer->samples_per_seg;
+            playedSegments = gst_audio_ring_buffer_get_segdone(ringBuffer) - gst_audio_ring_buffer_get_segbase(ringBuffer);
+            rate = GST_AUDIO_INFO_RATE(&ringBuffer->spec.info);
+            bytesPerFrame = GST_AUDIO_INFO_BPF(&ringBuffer->spec.info);
+        }
+    }
+
+    auto& backlog = m_streamAudioBacklog;
+    // Only the sink's streaming thread, this one, moves next_sample while buffers flow. It is -1 before the first buffer.
+    uint64_t nextSample = sink->next_sample;
+    if (!rate || !bytesPerFrame || nextSample == std::numeric_limits<uint64_t>::max()) {
+        backlog = { };
+        return false;
+    }
+
+    uint64_t bufferSamples = gst_buffer_get_size(buffer) / bytesPerFrame;
+    if (backlog.samplesToDrop) {
+        if (bufferSamples <= backlog.samplesToDrop) {
+            backlog.samplesToDrop -= bufferSamples;
+            return true;
+        }
+        backlog = { };
+    }
+
+    uint64_t playedSamples = playedSegments * samplesPerSegment;
+    uint64_t waitingSamples = nextSample > playedSamples ? nextSample - playedSamples : 0;
+    auto now = MonotonicTime::now();
+    if (!backlog.measuringSince) {
+        backlog.measuringSince = now;
+        backlog.leastWaitingSamples = waitingSamples;
+        return false;
+    }
+
+    backlog.leastWaitingSamples = std::min(backlog.leastWaitingSamples, waitingSamples);
+    if (now - backlog.measuringSince < measuringTime)
+        return false;
+
+    auto leastWaitingSamples = backlog.leastWaitingSamples;
+    backlog = { };
+    if (leastWaitingSamples <= static_cast<uint64_t>(maximumBacklog.seconds() * rate))
+        return false;
+
+    backlog.samplesToDrop = leastWaitingSamples - static_cast<uint64_t>(targetBacklog.seconds() * rate);
+    GST_DEBUG_OBJECT(element.get(), "At least %" PRIu64 " samples were waiting for a second, dropping %" PRIu64, leastWaitingSamples, backlog.samplesToDrop);
+    return false;
+#else
+    UNUSED_PARAM(sinkPad);
+    UNUSED_PARAM(buffer);
+    return false;
+#endif
 }
 
 void MediaPlayerPrivateGStreamer::uninstallVideoSinkStatsProbe()
