@@ -197,6 +197,24 @@ private:
         m_wakeUp.signal();
     }
 
+    // Starts the device sink's ring buffer; false until the pipeline is PLAYING (the ring buffer refuses before).
+    bool startDeviceRingBuffer()
+    {
+        GRefPtr<GstElement> sink;
+        GstIterator* iterator = gst_bin_iterate_recurse(GST_BIN_CAST(m_pipeline.get()));
+        GValue item = G_VALUE_INIT;
+        while (!sink && gst_iterator_next(iterator, &item) == GST_ITERATOR_OK) {
+            auto* element = GST_ELEMENT(g_value_get_object(&item));
+            if (GST_IS_AUDIO_BASE_SINK(element))
+                sink = element;
+            g_value_reset(&item);
+        }
+        g_value_unset(&item);
+        gst_iterator_free(iterator);
+        auto* ringBuffer = sink ? GST_AUDIO_BASE_SINK(sink.get())->ringbuffer : nullptr;
+        return ringBuffer && gst_audio_ring_buffer_start(ringBuffer);
+    }
+
     void feed()
     {
         auto& ring = header();
@@ -204,17 +222,23 @@ private:
         auto slotDuration = Seconds(static_cast<double>(m_parameters.slotFrames) / m_parameters.sampleRate);
         auto aheadLimit = gst_util_uint64_scale(static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots, GST_SECOND, m_parameters.sampleRate);
         uint64_t pushedFrames = 0;
+        bool deviceStarted = false;
 
         while (!m_quit) {
             // Feed no further than gpuQueueSlots ahead of what is heard. Left alone, appsrc and the device sink's own
-            // ring buffer (WASAPI's holds 500 ms) fill up; the web side counts all of it as delay, more than its ring
-            // buffer covers, and the sink then drops what it writes: all of Web Audio, and half a second after
-            // every seek or loop. Without a position (none reported), only appsrc's own limit holds it back.
+            // ring buffer (WASAPI's holds 500 ms, whatever buffer-time asks) fill up; the web side counts all of it
+            // as delay, more than its ring buffer covers, and the sink then drops what it writes: all of Web Audio,
+            // and half a second after every seek or loop. Without a position (none reported), only appsrc's own
+            // limit holds it back.
             if (pushedFrames >= static_cast<uint64_t>(m_parameters.slotFrames) * RemoteAudioOutputParameters::gpuQueueSlots) {
                 gint64 heard = 0;
                 bool known = gst_element_query_position(m_pipeline.get(), GST_FORMAT_TIME, &heard) && heard >= 0;
                 auto pushedEnd = gst_util_uint64_scale(pushedFrames, GST_SECOND, m_parameters.sampleRate);
                 if (known && pushedEnd > static_cast<uint64_t>(heard) + aheadLimit) {
+                    // GstAudioBaseSink starts its ring buffer (and so the position) only once that buffer is full,
+                    // which this limit never lets happen: start it as soon as the pipeline plays.
+                    if (!deviceStarted && !heard)
+                        deviceStarted = startDeviceRingBuffer();
                     sleep(slotDuration / 2);
                     continue;
                 }
