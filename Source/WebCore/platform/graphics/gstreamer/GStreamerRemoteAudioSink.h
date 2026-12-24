@@ -73,7 +73,7 @@ struct RemoteAudioOutputParameters {
     bool isLowLatency() const { return role == "webaudio"_s || role == "call"_s; }
     // How far ahead of what is heard the GPU process may hold sound (in its own pipeline and device buffer), in
     // slots. It feeds no further, so the delay the web side reports stays small and its ring buffer can cover it.
-    uint32_t gpuQueueSlots() const { return isLowLatency() ? 4 : 6; }
+    uint32_t gpuQueueSlots() const { return isLowLatency() ? 5 : 6; }
     // The most that can wait between the web side's ring buffer and the speakers, in slots.
     uint32_t delaySlots() const { return slotCount + gpuQueueSlots(); }
 
@@ -123,6 +123,9 @@ GstElement* /* (transfer floating) */ createRemoteAudioSinkIfEnabled(const Strin
 
 // If `element` is a remote sink, moves it (and its open stream) to `deviceId` and returns true (setSinkId).
 bool remoteAudioSinkSetDevice(GstElement*, const String& deviceId);
+
+// Changes the role of the remote sink(s) in `element`, if any, before they start: it picks the buffer sizes.
+void remoteAudioSinkSetRole(GstElement*, const String& role);
 
 } // namespace WebCore
 

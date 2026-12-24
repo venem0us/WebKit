@@ -28,6 +28,7 @@
 
 #if USE(GSTREAMER) && OS(WINDOWS)
 
+#include "GStreamerCommon.h"
 #include <gst/audio/audio.h>
 #include <gst/audio/gstaudiobasesink.h>
 #include <gst/audio/gstaudioringbuffer.h>
@@ -53,8 +54,17 @@ public:
     }
 
     const Ref<RemoteAudioOutputChannel> channel;
-    const String role;
 
+    String role() const
+    {
+        Locker locker { m_lock };
+        return m_role.isolatedCopy();
+    }
+    void setRole(const String& role)
+    {
+        Locker locker { m_lock };
+        m_role = role.isolatedCopy();
+    }
     String deviceId() const
     {
         Locker locker { m_lock };
@@ -80,12 +90,13 @@ public:
 private:
     RemoteAudioSinkState(Ref<RemoteAudioOutputChannel>&& channel, const String& role, const String& deviceId)
         : channel(WTF::move(channel))
-        , role(role.isolatedCopy())
+        , m_role(role.isolatedCopy())
         , m_deviceId(deviceId.isolatedCopy())
     {
     }
 
     mutable Lock m_lock;
+    String m_role WTF_GUARDED_BY_LOCK(m_lock);
     String m_deviceId WTF_GUARDED_BY_LOCK(m_lock);
     RefPtr<RemoteAudioOutputStream> m_stream WTF_GUARDED_BY_LOCK(m_lock);
 };
@@ -227,7 +238,7 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
         return FALSE;
 
     RemoteAudioOutputParameters parameters;
-    parameters.role = priv.state->role.isolatedCopy();
+    parameters.role = priv.state->role();
     parameters.deviceId = priv.state->deviceId();
     parameters.sampleRate = GST_AUDIO_INFO_RATE(&spec->info);
     parameters.channels = GST_AUDIO_INFO_CHANNELS(&spec->info);
@@ -243,7 +254,8 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     // that delay: Web Audio asks for 50 ms, less than its slots plus the GPU process's queue, and its sound was
     // all dropped. A longer ring doesn't add latency: the sink still writes at clock + delay.
     auto neededSegments = static_cast<gint>(parameters.delaySlots() + 2);
-    if (spec->segtotal < neededSegments)
+    // Calls play without a clock (sync=false): new sound is appended to what waits, so a backlog stays. This limits it.
+    if (parameters.isLowLatency() || spec->segtotal < neededSegments)
         spec->segtotal = neededSegments;
     // What a live pipeline (Web Audio, calls) waits before playing: that delay and one segment to be in time. Left
     // unset, it is the whole ring buffer.
@@ -440,6 +452,22 @@ GstElement* createRemoteAudioSinkIfEnabled(const String& role, const String& dev
     auto* sink = reinterpret_cast<GlassRemoteAudioSink*>(g_object_new(glass_remote_audio_sink_get_type(), nullptr));
     sink->priv->state = RemoteAudioSinkState::create(channel.releaseNonNull(), role, deviceId);
     return GST_ELEMENT_CAST(sink);
+}
+
+void remoteAudioSinkSetRole(GstElement* element, const String& role)
+{
+    if (!element)
+        return;
+    if (GST_IS_BIN(element)) {
+        for (auto* sink : GstIteratorAdaptor<GstElement>(gst_bin_iterate_sinks(GST_BIN_CAST(element))))
+            remoteAudioSinkSetRole(sink, role);
+        return;
+    }
+    if (!G_TYPE_CHECK_INSTANCE_TYPE(element, glass_remote_audio_sink_get_type()))
+        return;
+    // Read when the ring buffer is acquired, which happens once the sink gets its format.
+    if (auto& state = reinterpret_cast<GlassRemoteAudioSink*>(element)->priv->state)
+        state->setRole(role);
 }
 
 bool remoteAudioSinkSetDevice(GstElement* element, const String& deviceId)

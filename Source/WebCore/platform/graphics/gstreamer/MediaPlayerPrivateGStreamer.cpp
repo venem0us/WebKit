@@ -35,6 +35,7 @@
 #include "GStreamerCommon.h"
 #include "GStreamerQuirks.h"
 #include "GStreamerRegistryScanner.h"
+#include "GStreamerRemoteAudioSink.h"
 #include "GraphicsContext.h"
 #include "HTTPHeaderNames.h"
 #include "ImageGStreamer.h"
@@ -468,6 +469,11 @@ void MediaPlayerPrivateGStreamer::load(const URL&, const LoadOptions&, MediaSour
 void MediaPlayerPrivateGStreamer::load(MediaStreamPrivate& stream)
 {
     m_streamPrivate = &stream;
+#if OS(WINDOWS)
+    // Glass: live sound gets the remote audio sink's short buffers. The sink was made in the constructor, before it was
+    // known that this player plays a stream.
+    remoteAudioSinkSetRole(m_audioSink.get(), "call"_s);
+#endif
     load(makeString("mediastream://"_s, stream.id()));
     syncOnClock(false);
 
@@ -1853,11 +1859,6 @@ GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
         return nullptr;
 
     auto role = player->isVideoPlayer() ? "video"_s : "music"_s;
-#if OS(WINDOWS)
-    // Glass: live sound gets the remote audio sink's short buffers (GStreamerRemoteAudioSink.h). WASAPI has no roles.
-    if (isMediaStreamPlayer())
-        role = "call"_s;
-#endif
     GstElement* audioSink = nullptr;
 
 #if ENABLE(MEDIA_STREAM)
