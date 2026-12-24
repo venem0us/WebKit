@@ -3263,6 +3263,11 @@ void MediaPlayerPrivateGStreamer::finishSeek()
     // The pipeline can still have a pending state. In this case a position query will fail.
     // Right now we can use m_seekTarget as a fallback.
     m_canFallBackToLastFinishedSeekPosition = true;
+    // Any message clears that flag, and a flushing seek makes the audio sink post one (latency), often before the client
+    // hears that the seek finished. The last known position is then used, so it must be the target too: at a loop it was
+    // still the end, and the client sought back to the start again, up to hundreds of times.
+    setCachedPosition(m_seekTarget.time);
+    invalidateCachedPosition();
     if (auto seekPromise = std::exchange(m_seekPromise, std::nullopt))
         seekPromise->resolve(m_seekTarget.time);
 
