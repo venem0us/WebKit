@@ -1466,10 +1466,13 @@ static void setSyncOnClock(GstElement* element, bool sync)
     if (!element)
         return;
 
-    if (!GST_IS_BIN(element)) {
-        g_object_set(element, "sync", sync, nullptr);
+    // Some bins have a sync property of their own. autoaudiosink creates its real sink only when it goes to READY and gives
+    // it this property then, so setting it on the placeholder the bin holds until that moment has no effect.
+    if (gstObjectHasProperty(element, "sync"_s))
+        g_object_set(element, "sync", static_cast<gboolean>(sync), nullptr);
+
+    if (!GST_IS_BIN(element))
         return;
-    }
 
     GUniquePtr<GstIterator> iterator(gst_bin_iterate_sinks(GST_BIN_CAST(element)));
     while (gst_iterator_foreach(iterator.get(), static_cast<GstIteratorForeachFunction>([](const GValue* item, void* syncPtr) {
