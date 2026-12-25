@@ -224,6 +224,10 @@
     [NotSentFromWebContent] MessageParam WebProcess.BindAccessibilityFrameWithData data
     [NotSentFromWebContent] MessageParam WebProcess.SetInjectedBundleParameter value
     [NotSentFromWebContent] MessageParam WebProcess.SetInjectedBundleParameters parameters
+
+    # GStreamer port on Windows: about 10 ms of microphone sound, sent from the GPU process to the web process, which
+    # copies it into a buffer of its own.
+    [NotSentFromWebContent] MessageParam RemoteCaptureSampleManager.AudioSamplesAvailableGStreamer samples
 }
 
 [UnsafeWrapper] std::optional<Vector<uint8_t>> {
