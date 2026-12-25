@@ -38,6 +38,7 @@ public:
     GStreamerAudioCapturer(const PipeWireCaptureDevice&);
     ~GStreamerAudioCapturer() = default;
 
+    void setupPipeline() final;
     GstElement* createConverter() final;
     ASCIILiteral name() final { return "Audio"_s; }
 
@@ -48,6 +49,7 @@ public:
 
 private:
     void handleSample(GRefPtr<GstSample>&&);
+    void connectNewSampleSignal();
     std::pair<GStreamerCapturer::SinkSignalsHolder, SinkAudioDataCallback> m_sinkAudioDataCallback;
 };
 

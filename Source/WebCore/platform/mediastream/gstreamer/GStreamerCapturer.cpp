@@ -108,14 +108,18 @@ void GStreamerCapturer::setDevice(std::optional<GStreamerCaptureDevice>&& device
         GST_DEBUG_OBJECT(m_pipeline.get(), "Setting new capture device: %s", device->label());
     else
         GST_DEBUG_OBJECT(m_pipeline.get(), "Clearing capture device");
+    bool wasStopped = isStopped();
     tearDown(true);
     m_device = WTF::move(device);
 
     if (!m_device) [[unlikely]]
         return;
 
-    setupPipeline();
-    start();
+    // Don't open the new device for a source that isn't capturing (a muted microphone): it starts when the source does.
+    if (!wasStopped) {
+        setupPipeline();
+        start();
+    }
 
 #ifndef GST_DISABLE_GST_DEBUG
     auto totalObservers = m_observers.computeSize();

@@ -93,6 +93,9 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
     });
     GST_DEBUG_OBJECT(m_capturer->pipeline(), "Created AudioCaptureSource for device %s", persistentID());
 
+    // Without this the source never hears that its microphone was unplugged, failed or was replaced by a new default.
+    m_capturer->addObserver(*this);
+
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.registerCapturer(m_capturer.copyRef());
 }
@@ -100,6 +103,11 @@ GStreamerAudioCaptureSource::GStreamerAudioCaptureSource(GStreamerCaptureDevice&
 GStreamerAudioCaptureSource::~GStreamerAudioCaptureSource()
 {
     GST_DEBUG_OBJECT(m_capturer->pipeline(), "Un-registering AudioCaptureSource for device %s", persistentID());
+    m_capturer->removeObserver(*this);
+    // The sink's callback uses this source, and the device manager may keep the capturer for longer.
+    if (m_capturer->pipeline())
+        m_capturer->stop();
+
     auto& singleton = GStreamerAudioCaptureDeviceManager::singleton();
     singleton.unregisterCapturer(*m_capturer);
 }
@@ -114,7 +122,20 @@ void GStreamerAudioCaptureSource::captureDeviceUpdated(const GStreamerCaptureDev
 {
     setName(AtomString { device.label() });
     setPersistentId(device.persistentId());
+    // Both name the old device.
+    m_currentSettings = { };
+    m_capabilities = { };
+    // The new pipeline starts without the source's sample rate.
+    m_capturer->setSampleRate(sampleRate());
     configurationChanged();
+}
+
+void GStreamerAudioCaptureSource::capturePipelineFailed()
+{
+    if (isEnded())
+        return;
+    GST_WARNING("Capture pipeline failed for %s, ending the source", makeUTF8CString(name()).data());
+    captureFailed();
 }
 
 std::pair<GstClockTime, GstClockTime> GStreamerAudioCaptureSource::queryCaptureLatency() const

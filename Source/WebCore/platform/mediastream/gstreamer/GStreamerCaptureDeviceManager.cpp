@@ -124,9 +124,9 @@ void GStreamerCaptureDeviceManager::teardown()
     GST_DEBUG_OBJECT(m_deviceMonitor.get(), "Tearing down");
     m_isTearingDown = true;
     stopMonitor();
-    for (auto& capturer : m_capturers)
+    // Ending a source may destroy it, which unregisters its capturer.
+    for (auto& capturer : std::exchange(m_capturers, { }))
         capturer->stopDevice(true);
-    m_capturers.clear();
     RealtimeMediaSourceCenter::singleton().removeDevicesChangedObserver(*this);
     m_devices.clear();
     m_gstreamerDevices.clear();
@@ -174,7 +174,8 @@ void GStreamerCaptureDeviceManager::unregisterCapturer(const GStreamerCapturer& 
 void GStreamerCaptureDeviceManager::stopCapturing(const String& persistentId)
 {
     GST_DEBUG("Stopping capturer for device with persistent ID: %s", persistentId);
-    for (auto& capturer : m_capturers) {
+    // A copy: ending a source may destroy it, which unregisters its capturer.
+    for (auto& capturer : Vector<RefPtr<GStreamerCapturer>> { m_capturers }) {
         GST_DEBUG("Checking capturer with device persistent ID: %s", capturer->devicePersistentId());
         if (capturer->devicePersistentId() != persistentId)
             continue;

@@ -61,10 +61,26 @@ void GStreamerAudioCapturer::handleSample(GRefPtr<GstSample>&& sample)
 
 void GStreamerAudioCapturer::setSinkAudioCallback(SinkAudioDataCallback&& callback)
 {
-    if (m_sinkAudioDataCallback.first.newSampleSignalId)
-        g_signal_handler_disconnect(sink(), m_sinkAudioDataCallback.first.newSampleSignalId);
+    if (auto signalId = std::exchange(m_sinkAudioDataCallback.first.newSampleSignalId, 0); signalId && g_signal_handler_is_connected(sink(), signalId))
+        g_signal_handler_disconnect(sink(), signalId);
 
     m_sinkAudioDataCallback.second = WTF::move(callback);
+    connectNewSampleSignal();
+}
+
+void GStreamerAudioCapturer::setupPipeline()
+{
+    GStreamerCapturer::setupPipeline();
+
+    // Moving to another device (setDevice) makes a new sink. The source's callback has to follow, or the source
+    // goes silent.
+    auto signalId = m_sinkAudioDataCallback.first.newSampleSignalId;
+    if (m_sinkAudioDataCallback.second && !(signalId && g_signal_handler_is_connected(sink(), signalId)))
+        connectNewSampleSignal();
+}
+
+void GStreamerAudioCapturer::connectNewSampleSignal()
+{
     m_sinkAudioDataCallback.first.newSampleSignalId = g_signal_connect_swapped(sink(), "new-sample", G_CALLBACK(+[](GStreamerAudioCapturer* capturer, GstElement* sink) -> GstFlowReturn {
         GRefPtr sample = adoptGRef(gst_app_sink_pull_sample(GST_APP_SINK(sink)));
         capturer->handleSample(WTF::move(sample));
