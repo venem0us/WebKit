@@ -46,6 +46,9 @@ messages -> GPUProcessProxy {
     StartMonitoringCaptureDeviceRotation(WebCore::PageIdentifier pageID, String devicePersistentId, enum:uint8_t WebKit::RotationMonitoringReason reason);
     StopMonitoringCaptureDeviceRotation(WebCore::PageIdentifier pageID, String devicePersistentId, enum:uint8_t WebKit::RotationMonitoringReason reason)
     MicrophoneMuteStatusChanged(bool isMuting)
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    CaptureDevicesChanged()
+#endif
 #if PLATFORM(IOS_FAMILY)
     StatusBarWasTapped() -> () Async
 #endif

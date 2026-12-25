@@ -81,6 +81,7 @@
 #include <WebCore/MediaDeviceHashSalts.h>
 #include <WebCore/MediaStreamRequest.h>
 #include <WebCore/RealtimeMediaSourceCenter.h>
+#include <wtf/NeverDestroyed.h>
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
@@ -1046,8 +1047,17 @@ void GPUProcess::stopCapturePreviewManager()
 }
 #endif // ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
 
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+static void startObservingCaptureDevices();
+#endif
+
 void GPUProcess::updateCaptureAccess(bool allowAudioCapture, bool allowVideoCapture, bool allowDisplayCapture, bool willUseEchoCancellation, WebCore::ProcessIdentifier processID, CompletionHandler<void()>&& completionHandler)
 {
+#if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
+    // Pages that were capturing before this process replaced another one don't list or validate devices again.
+    startObservingCaptureDevices();
+#endif
+
     RELEASE_LOG(WebRTC, "GPUProcess::updateCaptureAccess: Entering (audio=%d, video=%d, display=%d, echoCancellation=%d)", allowAudioCapture, allowVideoCapture, allowDisplayCapture, willUseEchoCancellation);
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
@@ -1124,6 +1134,45 @@ void GPUProcess::setShouldListenToVoiceActivity(bool shouldListen)
 }
 
 #if PLATFORM(WIN) && USE(GSTREAMER)
+// Glass: tells the UI process, and through it the pages, when a camera, microphone or speaker comes or goes. The web
+// processes don't watch the devices themselves when this process captures.
+class CaptureDevicesObserver final : public RealtimeMediaSourceCenterObserver {
+public:
+    // ref() and deref() do nothing because this object is a singleton.
+    void ref() const final { }
+    void deref() const final { }
+
+private:
+    void devicesChanged() final
+    {
+        // The device managers stop their monitors on this same notification, before or after this observer gets it. So
+        // wait, which also makes one notice of a camera with a microphone, and then start the monitors again: the
+        // pages will ask for the new list, and the next change has to be noticed too.
+        if (std::exchange(m_isNotificationPending, true))
+            return;
+        RunLoop::mainSingleton().dispatchAfter(500_ms, [this] {
+            WebCore::startGStreamerCaptureDeviceMonitors(true, true, [this] {
+                m_isNotificationPending = false;
+                RELEASE_LOG(WebRTC, "GPUProcess: capture devices changed");
+                if (RefPtr connection = GPUProcess::singleton().parentProcessConnection())
+                    connection->send(Messages::GPUProcessProxy::CaptureDevicesChanged(), 0);
+            });
+        });
+    }
+
+    void deviceWillBeRemoved(const String&) final { }
+
+    bool m_isNotificationPending { false };
+};
+
+static void startObservingCaptureDevices()
+{
+    static NeverDestroyed<CaptureDevicesObserver> observer;
+    static bool isObserving = false;
+    if (!std::exchange(isObserving, true))
+        RealtimeMediaSourceCenter::singleton().addDevicesChangedObserver(observer.get());
+}
+
 // Glass: same as WebProcess/glib/UserMediaCaptureManager, which answers these in the web process on the GLib ports.
 // Both first start the GStreamer device monitors off the main thread: starting them takes seconds, and the UI
 // process ends a GPU process that doesn't answer for 3 s.
@@ -1151,6 +1200,7 @@ static void getMediaStreamDevicesAfterMonitorsStarted(bool revealIdsAndLabels, C
 
 void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandler<void(Vector<WebCore::CaptureDeviceWithCapabilities>&&)>&& completionHandler)
 {
+    startObservingCaptureDevices();
     WebCore::startGStreamerCaptureDeviceMonitors(true, true, [completionHandler = WTF::move(completionHandler), revealIdsAndLabels]() mutable {
         getMediaStreamDevicesAfterMonitorsStarted(revealIdsAndLabels, WTF::move(completionHandler));
     });
@@ -1158,6 +1208,7 @@ void GPUProcess::getMediaStreamDevices(bool revealIdsAndLabels, CompletionHandle
 
 void GPUProcess::validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest& request, WebCore::MediaDeviceHashSalts&& deviceIdentifierHashSalts, WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler)
 {
+    startObservingCaptureDevices();
     bool audio = request.audioConstraints.isValid;
     bool video = request.videoConstraints.isValid;
     WebCore::startGStreamerCaptureDeviceMonitors(audio, video, [request = WebCore::MediaStreamRequest { request }, deviceIdentifierHashSalts = WTF::move(deviceIdentifierHashSalts), validateHandler = WTF::move(validateHandler)]() mutable {

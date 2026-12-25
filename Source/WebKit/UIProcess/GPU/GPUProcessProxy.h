@@ -303,6 +303,9 @@ private:
 #if ENABLE(MEDIA_STREAM)
     void voiceActivityDetected();
     void microphoneMuteStatusChanged(bool isMuting);
+#if PLATFORM(WIN) && USE(GSTREAMER)
+    void captureDevicesChanged();
+#endif
 #if PLATFORM(IOS_FAMILY)
     void statusBarWasTapped(CompletionHandler<void()>&&);
 #endif

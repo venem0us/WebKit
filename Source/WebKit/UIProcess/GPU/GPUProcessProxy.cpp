@@ -66,6 +66,7 @@
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(WIN) && USE(GSTREAMER)
 #include "RealtimeMediaSourceCenterValidDevicesCoder.h"
+#include "UserMediaPermissionRequestManagerProxy.h"
 #include <WebCore/CaptureDeviceWithCapabilities.h>
 #include <WebCore/MediaConstraintType.h>
 #include <WebCore/MediaDeviceHashSalts.h>
@@ -281,6 +282,14 @@ void GPUProcessProxy::getMediaStreamDevices(bool revealIdsAndLabels, CompletionH
 void GPUProcessProxy::validateUserMediaRequestConstraints(const WebCore::MediaStreamRequest& request, WebCore::MediaDeviceHashSalts&& deviceIdentifierHashSalts, WebCore::RealtimeMediaSourceCenter::ValidateHandler&& validateHandler)
 {
     sendWithAsyncReply(Messages::GPUProcess::ValidateUserMediaRequestConstraints { request, WTF::move(deviceIdentifierHashSalts) }, WTF::move(validateHandler));
+}
+
+void GPUProcessProxy::captureDevicesChanged()
+{
+    // Each manager tells its pages only if they may use a camera or microphone.
+    UserMediaPermissionRequestManagerProxy::forEach([](auto& proxy) {
+        proxy.captureDevicesChanged();
+    });
 }
 #endif
 
