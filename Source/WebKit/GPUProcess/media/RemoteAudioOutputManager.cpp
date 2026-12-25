@@ -202,8 +202,8 @@ private:
         m_wakeUp.signal();
     }
 
-    // Starts the device sink's ring buffer; false until the pipeline is PLAYING (the ring buffer refuses before).
-    bool startDeviceRingBuffer()
+    // The device sink's ring buffer, or null. Referenced under the sink's lock: stop() takes it away meanwhile.
+    GRefPtr<GstObject> deviceRingBuffer()
     {
         GRefPtr<GstElement> sink;
         GstIterator* iterator = gst_bin_iterate_recurse(GST_BIN_CAST(m_pipeline.get()));
@@ -216,8 +216,36 @@ private:
         }
         g_value_unset(&item);
         gst_iterator_free(iterator);
-        auto* ringBuffer = sink ? GST_AUDIO_BASE_SINK(sink.get())->ringbuffer : nullptr;
-        return ringBuffer && gst_audio_ring_buffer_start(ringBuffer);
+        if (!sink)
+            return nullptr;
+        auto locker = GstObjectLocker(sink.get());
+        auto* ringBuffer = GST_AUDIO_BASE_SINK(sink.get())->ringbuffer;
+        return ringBuffer ? GST_OBJECT_CAST(ringBuffer) : nullptr;
+    }
+
+    // Starts the device sink's ring buffer; false until the pipeline is PLAYING (the ring buffer refuses before).
+    bool startDeviceRingBuffer()
+    {
+        auto ringBuffer = deviceRingBuffer();
+        return ringBuffer && gst_audio_ring_buffer_start(GST_AUDIO_RING_BUFFER_CAST(ringBuffer.get()));
+    }
+
+    // Where the next slot has to go to be heard as soon as possible, in frames pushed: behind what the device already
+    // took and the one ring buffer segment it may be taking now. Never further than `pushedFrames`. A slot pushed there
+    // with the discont flag replaces what the ring buffer still holds from that point on.
+    uint64_t earliestFrame(uint64_t pushedFrames)
+    {
+        auto ringBuffer = deviceRingBuffer();
+        gint64 heard = 0;
+        if (!ringBuffer || !gst_element_query_position(m_pipeline.get(), GST_FORMAT_TIME, &heard) || heard <= 0)
+            return pushedFrames;
+        auto* deviceRing = GST_AUDIO_RING_BUFFER_CAST(ringBuffer.get());
+        auto deviceRate = GST_AUDIO_INFO_RATE(&deviceRing->spec.info);
+        if (!gst_audio_ring_buffer_is_acquired(deviceRing) || deviceRate <= 0 || deviceRing->samples_per_seg <= 0)
+            return pushedFrames;
+        uint64_t deviceFrames = static_cast<uint64_t>(gst_audio_ring_buffer_delay(deviceRing)) + deviceRing->samples_per_seg;
+        auto earliest = static_cast<uint64_t>(heard) + gst_util_uint64_scale(deviceFrames, GST_SECOND, deviceRate);
+        return std::min<uint64_t>(pushedFrames, gst_util_uint64_scale_ceil(earliest, m_parameters.sampleRate, GST_SECOND));
     }
 
     // A pause of the feeder. Not WTF::sleep(): on Windows it waits whole milliseconds and spins for the rest, up to
@@ -247,7 +275,49 @@ private:
         uint64_t pushedFrames = 0;
         bool deviceStarted = false;
 
+        // After a flush (a seek, a loop) this process still holds gpuQueueSlots of old sound, and until the first new
+        // slot arrives it queues silence. Left there, the new sound waits behind all of it: 60 ms of silence at every
+        // loop. So step back and write over it, once at the flush and once more when the new sound starts. Not for
+        // Web Audio and calls: they have too few slots ready to fill the queue up again at once.
+        bool canStepBack = !m_parameters.isLowLatency();
+        uint64_t lastFlushTo = ring.flushTo.load(std::memory_order_acquire);
+        bool isWaitingForNewSound = false;
+        bool isDiscontinuous = false;
+        auto stepBack = [&] {
+            auto frame = earliestFrame(pushedFrames);
+            if (frame >= pushedFrames)
+                return;
+            pushedFrames = frame;
+            isDiscontinuous = true;
+        };
+
         while (!m_quit) {
+            // The web process writes these; never trust them to be sane.
+            uint64_t written = ring.written.load(std::memory_order_acquire);
+            if (written < m_consumed)
+                written = m_consumed;
+            uint64_t flushTo = ring.flushTo.load(std::memory_order_acquire);
+            if (flushTo > m_consumed && written > m_consumed) {
+                m_consumed = std::min(flushTo, written);
+                tookSlot();
+            }
+            if (written - m_consumed > m_parameters.slotCount) {
+                m_consumed = written - m_parameters.slotCount;
+                tookSlot();
+            }
+
+            if (canStepBack) {
+                if (flushTo != lastFlushTo) {
+                    lastFlushTo = flushTo;
+                    isWaitingForNewSound = true;
+                    stepBack();
+                }
+                if (isWaitingForNewSound && m_consumed < written) {
+                    isWaitingForNewSound = false;
+                    stepBack();
+                }
+            }
+
             // Feed no further than gpuQueueSlots ahead of what is heard. Left alone, appsrc and the device sink's own
             // ring buffer (WASAPI's holds 500 ms, whatever buffer-time asks) fill up; the web side counts all of it
             // as delay, more than its ring buffer covers, and the sink then drops what it writes: all of Web Audio,
@@ -265,20 +335,6 @@ private:
                     waitFor(timer.get(), slotDuration / 2);
                     continue;
                 }
-            }
-
-            // The web process writes these; never trust them to be sane.
-            uint64_t written = ring.written.load(std::memory_order_acquire);
-            if (written < m_consumed)
-                written = m_consumed;
-            uint64_t flushTo = ring.flushTo.load(std::memory_order_acquire);
-            if (flushTo > m_consumed) {
-                m_consumed = std::min(flushTo, written);
-                tookSlot();
-            }
-            if (written - m_consumed > m_parameters.slotCount) {
-                m_consumed = written - m_parameters.slotCount;
-                tookSlot();
             }
 
             auto* buffer = gst_buffer_new_allocate(nullptr, slotBytes, nullptr);
@@ -301,6 +357,8 @@ private:
             pushedFrames += m_parameters.slotFrames;
             auto end = gst_util_uint64_scale(pushedFrames, GST_SECOND, m_parameters.sampleRate);
             GST_BUFFER_DURATION(buffer) = end - GST_BUFFER_PTS(buffer);
+            if (std::exchange(isDiscontinuous, false))
+                GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
 
             if (gst_app_src_push_buffer(GST_APP_SRC(m_appSource.get()), buffer) != GST_FLOW_OK)
                 break;
