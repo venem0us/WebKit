@@ -117,6 +117,9 @@ public:
 using RemoteAudioOutputChannelFactory = Function<RefPtr<RemoteAudioOutputChannel>()>;
 WEBCORE_EXPORT void setRemoteAudioOutputChannelFactory(RemoteAudioOutputChannelFactory&&);
 
+// Main thread. Whether a factory is set, so this process plays through the GPU process.
+bool isRemoteAudioOutputEnabled();
+
 // Main thread. A sink that plays through the GPU process, or null when no factory is set (the GPU process itself,
 // or GLASS_REMOTE_AUDIO off).
 GstElement* /* (transfer floating) */ createRemoteAudioSinkIfEnabled(const String& role, const String& deviceId);

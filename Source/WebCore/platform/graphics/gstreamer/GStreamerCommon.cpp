@@ -1453,8 +1453,20 @@ GstElement* /* (transfer floating) */ createPlatformAudioSink(const String& role
 }
 
 #if ENABLE(MEDIA_STREAM)
+bool gstAudioOutputIsRemote()
+{
+#if OS(WINDOWS)
+    return isRemoteAudioOutputEnabled();
+#else
+    return false;
+#endif
+}
+
 std::pair<String, GRefPtr<GstDevice>> gstResolveAudioOutputDevice(const String& deviceId)
 {
+    if (gstAudioOutputIsRemote())
+        return { deviceId, nullptr };
+
     auto resolvedId = deviceId;
     if (resolvedId == "default"_s) {
         const auto& devices = GStreamerAudioCaptureDeviceManager::singleton().speakerDevices();

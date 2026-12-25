@@ -1870,7 +1870,7 @@ GstElement* MediaPlayerPrivateGStreamer::createAudioSink()
     auto deviceId = player->audioOutputDeviceId();
     if (!deviceId.isEmpty()) {
         auto [resolvedId, device] = gstResolveAudioOutputDevice(deviceId);
-        if (device)
+        if (device || gstAudioOutputIsRemote())
             audioSink = createPlatformAudioSink(role, resolvedId, device);
     }
 #endif
@@ -6003,7 +6003,9 @@ void MediaPlayerPrivateGStreamer::audioOutputDeviceChanged()
         changed = gstApplyAudioSinkDevice(sink, { }, { });
     } else {
         auto [resolvedId, device] = gstResolveAudioOutputDevice(deviceId);
-        if (device) {
+        if (gstAudioOutputIsRemote())
+            changed = gstApplyAudioSinkDevice(sink, { }, resolvedId);
+        else if (device) {
             auto deviceName = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
             GST_DEBUG_OBJECT(pipeline(), "Switching to %s<%p>, output '%s'.", GST_OBJECT_NAME(device.get()), device.get(), deviceName.utf8());
             changed = gstApplyAudioSinkDevice(sink, device, resolvedId);

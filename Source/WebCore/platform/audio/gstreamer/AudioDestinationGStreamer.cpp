@@ -199,7 +199,7 @@ void AudioDestinationGStreamer::initializePipeline()
 #if ENABLE(MEDIA_STREAM)
     if (!m_audioSink && !outputDeviceId().isEmpty()) {
         auto [resolvedId, device] = gstResolveAudioOutputDevice(outputDeviceId());
-        if (device)
+        if (device || gstAudioOutputIsRemote())
             m_audioSink = createPlatformAudioSink("webaudio"_s, resolvedId, device);
 
         if (!m_audioSink)
@@ -284,7 +284,9 @@ void AudioDestinationGStreamer::setSinkId(const String& persistentDeviceId, bool
         changed = gstApplyAudioSinkDevice(m_audioSink.get(), { }, { });
     } else {
         auto [resolvedId, device] = gstResolveAudioOutputDevice(persistentDeviceId);
-        if (device) {
+        if (gstAudioOutputIsRemote())
+            changed = gstApplyAudioSinkDevice(m_audioSink.get(), { }, resolvedId);
+        else if (device) {
             auto deviceName = GMallocString::unsafeAdoptFromUTF8(gst_device_get_display_name(device.get()));
             GST_DEBUG_OBJECT(m_pipeline.get(), "Switching to %s<%p>, output '%s'.", GST_OBJECT_NAME(device.get()), device.get(), deviceName.utf8());
             changed = gstApplyAudioSinkDevice(m_audioSink.get(), device, resolvedId);

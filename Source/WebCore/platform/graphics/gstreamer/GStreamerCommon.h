@@ -329,7 +329,11 @@ GstElement* createPlatformAudioSink(const String& role, const String& deviceId =
 #if ENABLE(MEDIA_STREAM)
 // Resolves an audio output device ID ("default" or an existing persistent ID)
 // to its actual persistent ID and matching GstDevice.
+// Glass: returns the ID as it is and no device when gstAudioOutputIsRemote().
 std::pair<String, GRefPtr<GstDevice>> gstResolveAudioOutputDevice(const String& deviceId);
+// Glass: whether this process plays through the GPU process (GStreamerRemoteAudioSink.h). That process then finds the
+// output device by its ID; this one doesn't list audio devices (it may not even be allowed to).
+bool gstAudioOutputIsRemote();
 // Reconfigures an existing audio sink element (recursing into bins)
 // to use the given GstDevice as its output audio device.
 // Returns true if the sink was correctly reconfigured.

@@ -439,6 +439,12 @@ void setRemoteAudioOutputChannelFactory(RemoteAudioOutputChannelFactory&& factor
     channelFactory() = WTF::move(factory);
 }
 
+bool isRemoteAudioOutputEnabled()
+{
+    ASSERT(isMainThread());
+    return !!channelFactory();
+}
+
 GstElement* createRemoteAudioSinkIfEnabled(const String& role, const String& deviceId)
 {
     ASSERT(isMainThread());
