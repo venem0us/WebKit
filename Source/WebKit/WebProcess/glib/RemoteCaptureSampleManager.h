@@ -25,8 +25,8 @@
 
 #pragma once
 
-// Glass: the web-process end of cameras captured in the GPU process on Windows (GStreamer). A video-only
-// counterpart of WebProcess/cocoa/RemoteCaptureSampleManager: microphones are captured in the web process there.
+// Glass: the web-process end of cameras and microphones captured in the GPU process on Windows (GStreamer), the
+// counterpart of WebProcess/cocoa/RemoteCaptureSampleManager.
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
@@ -44,6 +44,7 @@
 
 namespace WebKit {
 
+class RemoteRealtimeAudioSource;
 class RemoteRealtimeVideoSource;
 class UserMediaCaptureManager;
 
@@ -59,6 +60,7 @@ public:
 
     void stopListeningForIPC();
 
+    void addSource(Ref<RemoteRealtimeAudioSource>&&);
     void addSource(Ref<RemoteRealtimeVideoSource>&&);
     void removeSource(WebCore::RealtimeMediaSourceIdentifier);
     void didUpdateSourceConnection(IPC::Connection&);
@@ -68,6 +70,7 @@ public:
 
 private:
     // Messages::RemoteCaptureSampleManager, on m_queue.
+    void audioSamplesAvailableGStreamer(WebCore::RealtimeMediaSourceIdentifier, std::span<const uint8_t> samples, String&& caps, MediaTime presentationTime, uint64_t minLatency, uint64_t maxLatency);
     void videoFrameAvailableGStreamer(WebCore::RealtimeMediaSourceIdentifier, WebCore::SharedMemory::Handle&&, String&& caps, std::array<uint64_t, 4>&& planeOffsets, std::array<int32_t, 4>&& planeStrides, WebCore::VideoFrameRotation, bool mirrored, MediaTime presentationTime, WebCore::VideoFrameTimeMetadata);
 
     void setConnection(RefPtr<IPC::Connection>&&);
@@ -76,7 +79,8 @@ private:
     const Ref<WorkQueue> m_queue;
     RefPtr<IPC::Connection> m_connection;
 
-    // Used on m_queue only, where frames arrive.
+    // Used on m_queue only, where samples and frames arrive.
+    HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeAudioSource>> m_audioSources;
     HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeVideoSource>> m_videoSources;
 };
 

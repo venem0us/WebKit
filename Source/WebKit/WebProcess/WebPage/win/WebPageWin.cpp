@@ -63,8 +63,8 @@ using namespace WebCore;
 void WebPage::platformInitialize(const WebPageCreationParameters& parameters)
 {
 #if ENABLE(MEDIA_STREAM) && USE(GSTREAMER)
-    // Glass: cameras may be captured in the GPU process (as WebPageCocoa.mm sets up); microphones stay here.
-    protect(WebProcess::singleton().userMediaCaptureManager())->setupCaptureProcesses(parameters.store.getBoolValueForKey(WebPreferencesKey::captureVideoInGPUProcessEnabledKey()));
+    // Glass: cameras and microphones may be captured in the GPU process (as WebPageCocoa.mm sets up).
+    protect(WebProcess::singleton().userMediaCaptureManager())->setupCaptureProcesses(parameters.store.getBoolValueForKey(WebPreferencesKey::captureAudioInGPUProcessEnabledKey()), parameters.store.getBoolValueForKey(WebPreferencesKey::captureVideoInGPUProcessEnabledKey()));
 #else
     UNUSED_PARAM(parameters);
 #endif

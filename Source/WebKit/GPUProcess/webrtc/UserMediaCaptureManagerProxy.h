@@ -25,7 +25,7 @@
 
 #pragma once
 
-// Glass: the GStreamer port on Windows also captures cameras in the GPU process.
+// Glass: the GStreamer port on Windows also captures cameras and microphones in the GPU process.
 #if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
@@ -121,6 +121,12 @@ private:
 
     using CreateSourceCallback = CompletionHandler<void(const WebCore::CaptureSourceError&, const WebCore::RealtimeMediaSourceSettings&, const WebCore::RealtimeMediaSourceCapabilities&)>;
     void createMediaSourceForCaptureDeviceWithConstraints(WebCore::RealtimeMediaSourceIdentifier, const WebCore::CaptureDevice& deviceID, WebCore::MediaDeviceHashSalts&&, WebCore::MediaConstraints&&, bool shouldUseGPUProcessRemoteFrames, WebCore::PageIdentifier, CreateSourceCallback&&);
+    void createMediaSource(WebCore::RealtimeMediaSourceIdentifier, const WebCore::CaptureDevice&, WebCore::MediaDeviceHashSalts&&, WebCore::MediaConstraints&&, bool shouldUseGPUProcessRemoteFrames, WebCore::PageIdentifier, CreateSourceCallback&&);
+#if !PLATFORM(COCOA)
+    // If the source is still to be created, keeps the action for when it exists and returns true.
+    bool waitForPendingSource(WebCore::RealtimeMediaSourceIdentifier, Function<void()>&&);
+    void runPendingActions(WebCore::RealtimeMediaSourceIdentifier);
+#endif
     void startProducingData(WebCore::RealtimeMediaSourceIdentifier, WebCore::PageIdentifier);
     enum class CaptureEnvironmentFailure : bool { NoAttribution, NoMediaEnvironment };
     std::optional<CaptureEnvironmentFailure> applyCaptureEnvironment(WebCore::CaptureDevice::DeviceType, WebCore::PageIdentifier);
@@ -150,6 +156,10 @@ private:
 
     friend class UserMediaCaptureManagerProxySourceProxy;
     HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<UserMediaCaptureManagerProxySourceProxy>> m_proxies;
+#if !PLATFORM(COCOA)
+    // Sources waiting for the capture device monitors to start, with what was asked of them meanwhile.
+    HashMap<WebCore::RealtimeMediaSourceIdentifier, Vector<Function<void()>>> m_pendingSources;
+#endif
     const UniqueRef<ConnectionProxy> m_connectionProxy;
     WebCore::OrientationNotifier m_orientationNotifier { 0 };
     const Ref<GenericPromise> m_pendingAction { GenericPromise::createAndResolve() };

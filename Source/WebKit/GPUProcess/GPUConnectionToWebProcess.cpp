@@ -99,7 +99,7 @@
 
 // FIXME: <https://bugs.webkit.org/show_bug.cgi?id=211085>
 // UserMediaCaptureManagerProxy should not be platform specific
-// Glass: Windows (GStreamer) uses it for cameras.
+// Glass: Windows (GStreamer) uses it for cameras and microphones.
 #if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 #include "UserMediaCaptureManagerProxy.h"
 #include "UserMediaCaptureManagerProxyMessages.h"

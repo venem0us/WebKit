@@ -39,6 +39,7 @@
 #include <wtf/TZoneMallocInlines.h>
 
 #if PLATFORM(WIN) && USE(GSTREAMER)
+#include "../cocoa/RemoteRealtimeAudioSource.h"
 #include "../cocoa/RemoteRealtimeVideoSource.h"
 #include <WebCore/MockRealtimeMediaSourceCenter.h>
 #endif
@@ -51,6 +52,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(UserMediaCaptureManager);
 UserMediaCaptureManager::UserMediaCaptureManager(WebProcess& process)
     : m_process(process)
 #if PLATFORM(WIN) && USE(GSTREAMER)
+    , m_audioFactory(*this)
     , m_videoFactory(*this)
     , m_remoteCaptureSampleManager(*this)
 #endif
@@ -61,6 +63,8 @@ UserMediaCaptureManager::UserMediaCaptureManager(WebProcess& process)
 UserMediaCaptureManager::~UserMediaCaptureManager()
 {
 #if PLATFORM(WIN) && USE(GSTREAMER)
+    if (m_isAudioFactorySet)
+        RealtimeMediaSourceCenter::singleton().unsetAudioCaptureFactory(m_audioFactory);
     if (m_isVideoFactorySet)
         RealtimeMediaSourceCenter::singleton().unsetVideoCaptureFactory(m_videoFactory);
     protect(remoteCaptureSampleManager())->stopListeningForIPC();
@@ -106,19 +110,23 @@ void UserMediaCaptureManager::getMediaStreamDevices(bool revealIdsAndLabels, Get
 }
 
 #if PLATFORM(WIN) && USE(GSTREAMER)
-// Glass: cameras captured in the GPU process. Mirrors WebProcess/cocoa/UserMediaCaptureManager.cpp, video only.
-void UserMediaCaptureManager::setupCaptureProcesses(bool shouldCaptureVideoInGPUProcess)
+// Glass: microphones and cameras captured in the GPU process. Mirrors WebProcess/cocoa/UserMediaCaptureManager.cpp.
+void UserMediaCaptureManager::setupCaptureProcesses(bool shouldCaptureAudioInGPUProcess, bool shouldCaptureVideoInGPUProcess)
 {
-    if (!shouldCaptureVideoInGPUProcess || m_isVideoFactorySet)
-        return;
-
-    // The mock camera (tests) is then the GPU process's too: it gets mock devices from the UI process.
-    MockRealtimeMediaSourceCenter::singleton().setMockVideoCaptureEnabled(false);
-    RealtimeMediaSourceCenter::singleton().setVideoCaptureFactory(m_videoFactory);
-    m_isVideoFactorySet = true;
+    // The mock microphone and camera (tests) are then the GPU process's too: it gets mock devices from the UI process.
+    if (shouldCaptureAudioInGPUProcess && !m_isAudioFactorySet) {
+        MockRealtimeMediaSourceCenter::singleton().setMockAudioCaptureEnabled(false);
+        RealtimeMediaSourceCenter::singleton().setAudioCaptureFactory(m_audioFactory);
+        m_isAudioFactorySet = true;
+    }
+    if (shouldCaptureVideoInGPUProcess && !m_isVideoFactorySet) {
+        MockRealtimeMediaSourceCenter::singleton().setMockVideoCaptureEnabled(false);
+        RealtimeMediaSourceCenter::singleton().setVideoCaptureFactory(m_videoFactory);
+        m_isVideoFactorySet = true;
+    }
 }
 
-void UserMediaCaptureManager::addSource(Ref<RemoteRealtimeVideoSource>&& source)
+void UserMediaCaptureManager::addSource(Ref<RemoteRealtimeMediaSource>&& source)
 {
     auto identifier = source->identifier();
     ASSERT(!m_sources.contains(identifier));
@@ -129,6 +137,12 @@ void UserMediaCaptureManager::removeSource(RealtimeMediaSourceIdentifier identif
 {
     ASSERT(m_sources.contains(identifier));
     m_sources.remove(identifier);
+}
+
+CaptureSourceOrError UserMediaCaptureManager::AudioFactory::createAudioCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)
+{
+    constexpr bool shouldCaptureInGPUProcess = true;
+    return RemoteRealtimeAudioSource::create(device, constraints, WTF::move(hashSalts), m_manager, shouldCaptureInGPUProcess, pageIdentifier);
 }
 
 CaptureSourceOrError UserMediaCaptureManager::VideoFactory::createVideoCaptureSource(const CaptureDevice& device, MediaDeviceHashSalts&& hashSalts, const MediaConstraints* constraints, std::optional<PageIdentifier> pageIdentifier)

@@ -22,6 +22,8 @@ if (ENABLE_VIDEO OR ENABLE_WEB_AUDIO)
 
     list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
         platform/audio/gstreamer/AudioDestinationGStreamer.h
+        platform/audio/gstreamer/GStreamerAudioData.h
+        platform/audio/gstreamer/GStreamerAudioStreamDescription.h
 
         platform/gstreamer/GStreamerCodecUtilities.h
         platform/gstreamer/GStreamerElementHarness.h

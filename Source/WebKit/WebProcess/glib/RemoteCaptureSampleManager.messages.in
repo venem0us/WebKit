@@ -21,8 +21,10 @@
 # ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 # THE POSSIBILITY OF SUCH DAMAGE.
 
-# Glass: frames of cameras captured in the GPU process on Windows (GStreamer). Each frame's bytes come in their own
-# read-only shared memory, laid out as the GStreamer caps, plane offsets and strides say.
+# Glass: frames of cameras and sound of microphones captured in the GPU process on Windows (GStreamer). Each frame's
+# bytes come in their own read-only shared memory, laid out as the GStreamer caps, plane offsets and strides say. Sound
+# comes in the message itself, about 10 ms at a time, interleaved as its GStreamer caps say; the latencies are the
+# capture's own, in nanoseconds, or GST_CLOCK_TIME_NONE.
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(MEDIA_STREAM)
 
 [
@@ -30,6 +32,7 @@
     DispatchedTo=WebContent
 ]
 messages -> RemoteCaptureSampleManager {
+    AudioSamplesAvailableGStreamer(WebCore::RealtimeMediaSourceIdentifier id, std::span<const uint8_t> samples, String caps, MediaTime presentationTime, uint64_t minLatency, uint64_t maxLatency)
     VideoFrameAvailableGStreamer(WebCore::RealtimeMediaSourceIdentifier id, WebCore::SharedMemory::Handle frameData, String caps, std::array<uint64_t, 4> planeOffsets, std::array<int32_t, 4> planeStrides, enum:uint16_t WebCore::VideoFrameRotation rotation, bool mirrored, MediaTime presentationTime, struct WebCore::VideoFrameTimeMetadata metadata)
 }
 

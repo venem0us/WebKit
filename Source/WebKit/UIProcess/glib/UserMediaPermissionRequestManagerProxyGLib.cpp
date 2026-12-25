@@ -38,11 +38,11 @@ namespace WebKit {
 using namespace WebCore;
 
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(GPU_PROCESS)
-// Glass: when the GPU process opens cameras, it also lists the devices and checks constraints, so that the web process
+// Glass: when the GPU process opens cameras or microphones, it also lists the devices and checks constraints, so that the web process
 // (which may run at low integrity and see fewer devices) has no part in it.
 static RefPtr<GPUProcessProxy> gpuProcessForCapture(WebPageProxy& page)
 {
-    if (!page.preferences().captureVideoInGPUProcessEnabled())
+    if (!page.preferences().captureAudioInGPUProcessEnabled() && !page.preferences().captureVideoInGPUProcessEnabled())
         return nullptr;
     return &protect(page.legacyMainFrameProcess().processPool())->ensureGPUProcess();
 }

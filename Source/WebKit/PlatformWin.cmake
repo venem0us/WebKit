@@ -197,12 +197,14 @@ if (ENABLE_MEDIA_STREAM)
     )
 endif ()
 
-# Glass S3: cameras are captured in the GPU process (UserMediaCaptureManagerProxy, until now Cocoa-only).
+# Glass S3: cameras, and with GLASS_REMOTE_AUDIO=1 microphones, are captured in the GPU process
+# (UserMediaCaptureManagerProxy, until now Cocoa-only).
 if (ENABLE_MEDIA_STREAM AND USE_GSTREAMER)
-    # The web process's stand-ins for those cameras (WebProcess/cocoa's, video only) and their frame receiver.
+    # The web process's stand-ins for those devices (WebProcess/cocoa's) and the receiver of their frames and samples.
     list(APPEND WebKit_SOURCES
         GPUProcess/webrtc/UserMediaCaptureManagerProxy.cpp
 
+        WebProcess/cocoa/RemoteRealtimeAudioSource.cpp
         WebProcess/cocoa/RemoteRealtimeMediaSource.cpp
         WebProcess/cocoa/RemoteRealtimeMediaSourceProxy.cpp
         WebProcess/cocoa/RemoteRealtimeVideoSource.cpp

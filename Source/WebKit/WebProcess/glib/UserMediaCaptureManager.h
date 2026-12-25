@@ -56,7 +56,7 @@ namespace WebKit {
 
 class WebProcess;
 #if PLATFORM(WIN) && USE(GSTREAMER)
-class RemoteRealtimeVideoSource;
+class RemoteRealtimeMediaSource;
 #endif
 
 class UserMediaCaptureManager : public WebProcessSupplement, public IPC::MessageReceiver
@@ -79,15 +79,16 @@ public:
     static ASCIILiteral supplementName() { return "UserMediaCaptureManager"_s; }
 
 #if PLATFORM(WIN) && USE(GSTREAMER)
-    // Glass: cameras can be captured in the GPU process (CaptureVideoInGPUProcessEnabled). Then this registers a
-    // camera factory whose sources are stand-ins (RemoteRealtimeVideoSource, from WebProcess/cocoa) for the GPU
-    // process's, as WebProcess/cocoa/UserMediaCaptureManager does. Microphones stay in this process.
-    void setupCaptureProcesses(bool shouldCaptureVideoInGPUProcess);
+    // Glass: microphones and cameras can be captured in the GPU process (CaptureAudioInGPUProcessEnabled and
+    // CaptureVideoInGPUProcessEnabled). Then this registers a factory whose sources are stand-ins
+    // (RemoteRealtimeAudioSource and RemoteRealtimeVideoSource, from WebProcess/cocoa) for the GPU process's, as
+    // WebProcess/cocoa/UserMediaCaptureManager does.
+    void setupCaptureProcesses(bool shouldCaptureAudioInGPUProcess, bool shouldCaptureVideoInGPUProcess);
 
-    // Messages about those cameras arrive on the GPU process connection.
+    // Messages about those sources arrive on the GPU process connection.
     void didReceiveMessageFromGPUProcess(IPC::Connection& connection, IPC::Decoder& decoder) { didReceiveMessage(connection, decoder); }
 
-    void addSource(Ref<RemoteRealtimeVideoSource>&&);
+    void addSource(Ref<RemoteRealtimeMediaSource>&&);
     void removeSource(WebCore::RealtimeMediaSourceIdentifier);
 
     RemoteCaptureSampleManager& remoteCaptureSampleManager() LIFETIME_BOUND { return m_remoteCaptureSampleManager; }
@@ -96,6 +97,19 @@ public:
 
 private:
 #if PLATFORM(WIN) && USE(GSTREAMER)
+    class AudioFactory : public WebCore::AudioCaptureFactory {
+    public:
+        explicit AudioFactory(UserMediaCaptureManager& manager) : m_manager(manager) { }
+
+    private:
+        WebCore::CaptureSourceOrError createAudioCaptureSource(const WebCore::CaptureDevice&, WebCore::MediaDeviceHashSalts&&, const WebCore::MediaConstraints*, std::optional<WebCore::PageIdentifier>) final;
+        WebCore::CaptureDeviceManager& audioCaptureDeviceManager() final { return m_manager->m_noOpCaptureDeviceManager; }
+        const Vector<WebCore::CaptureDevice>& speakerDevices() const final { return m_speakerDevices; }
+
+        const CheckedRef<UserMediaCaptureManager> m_manager;
+        Vector<WebCore::CaptureDevice> m_speakerDevices; // always empty, like NoOpCaptureDeviceManager's
+    };
+
     class VideoFactory : public WebCore::VideoCaptureFactory {
     public:
         explicit VideoFactory(UserMediaCaptureManager& manager) : m_manager(manager) { }
@@ -136,10 +150,12 @@ private:
 
     const CheckedRef<WebProcess> m_process;
 #if PLATFORM(WIN) && USE(GSTREAMER)
-    HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeVideoSource>> m_sources;
+    HashMap<WebCore::RealtimeMediaSourceIdentifier, Ref<RemoteRealtimeMediaSource>> m_sources;
     NoOpCaptureDeviceManager m_noOpCaptureDeviceManager;
+    AudioFactory m_audioFactory;
     VideoFactory m_videoFactory;
     RemoteCaptureSampleManager m_remoteCaptureSampleManager;
+    bool m_isAudioFactorySet { false };
     bool m_isVideoFactorySet { false };
 #endif
 };

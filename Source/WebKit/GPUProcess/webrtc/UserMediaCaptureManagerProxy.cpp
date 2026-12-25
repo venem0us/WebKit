@@ -26,8 +26,8 @@
 #include "config.h"
 #include "UserMediaCaptureManagerProxy.h"
 
-// Glass: the GStreamer port on Windows also captures cameras in the GPU process. Microphones stay in the web
-// process there, so the audio ring buffer, audio session, TCC and IOSurface parts below stay Cocoa-only.
+// Glass: the GStreamer port on Windows also captures cameras and microphones in the GPU process. It sends their
+// samples in messages, so the audio ring buffer, audio session, TCC and IOSurface parts below stay Cocoa-only.
 #if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "Connection.h"
@@ -58,6 +58,8 @@
 #include <wtf/cocoa/Entitlements.h>
 #else
 #include "RemoteCaptureSampleManagerMessages.h"
+#include <WebCore/GStreamerAudioData.h>
+#include <WebCore/GStreamerCaptureDeviceMonitors.h>
 #include <WebCore/GStreamerCommon.h>
 #include <WebCore/SharedMemory.h>
 #include <WebCore/VideoFrameGStreamer.h>
@@ -445,8 +447,39 @@ private:
             m_captureSemaphore->signal();
     }
 #else
-    // Microphones are never opened in the GPU process on this port (see createMediaSourceForCaptureDeviceWithConstraints).
-    void audioSamplesAvailable(const MediaTime&, const PlatformAudioData&, const AudioStreamDescription&, size_t) final { }
+    // Glass: called on the microphone's GStreamer thread, about 100 times a second with 10 ms of sound (a few KB).
+    // Each buffer goes to the web process in a message of its own, format included: nothing is shared with the web
+    // process, and nothing has to be rebuilt when the format changes or either process restarts.
+    void audioSamplesAvailable(const MediaTime& presentationTime, const PlatformAudioData& audioData, const AudioStreamDescription&, size_t) final
+    {
+        auto* gstreamerData = dynamicDowncast<GStreamerAudioData>(audioData);
+        if (!gstreamerData)
+            return;
+
+        const auto& sample = gstreamerData->getSample();
+        auto* caps = sample ? gst_sample_get_caps(sample.get()) : nullptr;
+        auto* buffer = sample ? gst_sample_get_buffer(sample.get()) : nullptr;
+        if (!caps || !buffer)
+            return;
+
+        DisableMallocRestrictionsForCurrentThreadScope scope;
+
+        bool formatChanged = m_audioCaps.get() != caps && (!m_audioCaps || !gst_caps_is_equal(m_audioCaps.get(), caps));
+        if (formatChanged) {
+            GUniquePtr<char> capsString(gst_caps_to_string(caps));
+            m_audioCaps = caps;
+            m_audioCapsString = String::fromLatin1(capsString.get());
+        }
+
+        // The web process answers its pipelines' latency queries with this. It is known once the capture runs.
+        if (m_shouldReset.exchange(false) || formatChanged || !GST_CLOCK_TIME_IS_VALID(m_audioLatency.first))
+            m_audioLatency = m_source->queryCaptureLatency();
+
+        GstMappedBuffer mappedBuffer(buffer, GST_MAP_READ);
+        if (!mappedBuffer)
+            return;
+        m_connection->send(Messages::RemoteCaptureSampleManager::AudioSamplesAvailableGStreamer(m_id, mappedBuffer.span<uint8_t>(), m_audioCapsString, presentationTime, m_audioLatency.first, m_audioLatency.second), 0);
+    }
 #endif
 
     void videoFrameAvailable(VideoFrame& frame, VideoFrameTimeMetadata metadata) final
@@ -529,6 +562,11 @@ private:
     int64_t m_remainingFrameCount { 0 };
     size_t m_frameChunkSize { 0 };
     MediaTime m_startTime;
+#else
+    // Used on the microphone's GStreamer thread only.
+    GRefPtr<GstCaps> m_audioCaps;
+    String m_audioCapsString;
+    std::pair<GstClockTime, GstClockTime> m_audioLatency { GST_CLOCK_TIME_NONE, GST_CLOCK_TIME_NONE };
 #endif
     const RefPtr<RemoteVideoFrameObjectHeap> m_videoFrameObjectHeap;
 #if PLATFORM(IOS_FAMILY)
@@ -633,21 +671,67 @@ CaptureSourceOrError UserMediaCaptureManagerProxy::createCameraSource(const Capt
     return source;
 }
 
+#if PLATFORM(COCOA)
 void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstraints(RealtimeMediaSourceIdentifier id, const CaptureDevice& device, WebCore::MediaDeviceHashSalts&& hashSalts, MediaConstraints&& mediaConstraints, bool shouldUseGPUProcessRemoteFrames, PageIdentifier pageIdentifier, CreateSourceCallback&& completionHandler)
+{
+    createMediaSource(id, device, WTF::move(hashSalts), WTF::move(mediaConstraints), shouldUseGPUProcessRemoteFrames, pageIdentifier, WTF::move(completionHandler));
+}
+#else
+// Glass: creating a source looks its device up, which starts the GStreamer device monitor if it isn't running (a new GPU
+// process that takes over captures, or a device change just stopped it). That can take seconds, and the UI process ends
+// a GPU process whose main thread doesn't answer for 3 s, so start it on another thread first. What the web process asks
+// of the source meanwhile waits in m_pendingSources and runs, in order, once the source exists.
+void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstraints(RealtimeMediaSourceIdentifier id, const CaptureDevice& device, WebCore::MediaDeviceHashSalts&& hashSalts, MediaConstraints&& mediaConstraints, bool shouldUseGPUProcessRemoteFrames, PageIdentifier pageIdentifier, CreateSourceCallback&& completionHandler)
+{
+    // Only cameras and microphones are opened here on Windows: refuse anything else a web process asks for.
+    bool isMicrophone = device.type() == WebCore::CaptureDevice::DeviceType::Microphone;
+    bool isCamera = device.type() == WebCore::CaptureDevice::DeviceType::Camera;
+    if ((!isMicrophone && !isCamera) || !m_connectionProxy->willStartCapture(device.type(), pageIdentifier)) {
+        completionHandler({ "Request is not allowed"_s, WebCore::MediaAccessDenialReason::PermissionDenied }, { }, { });
+        return;
+    }
+
+    if (m_proxies.contains(id) || !m_pendingSources.add(id, Vector<Function<void()>> { }).isNewEntry) {
+        completionHandler({ "Source already exists"_s, WebCore::MediaAccessDenialReason::InvalidAccess }, { }, { });
+        return;
+    }
+
+    WebCore::startGStreamerCaptureDeviceMonitors(isMicrophone, isCamera, [weakThis = WeakPtr { *this }, id, device = CaptureDevice { device }, hashSalts = WTF::move(hashSalts), mediaConstraints = WTF::move(mediaConstraints), shouldUseGPUProcessRemoteFrames, pageIdentifier, completionHandler = WTF::move(completionHandler)]() mutable {
+        RefPtr protectedThis = weakThis.get();
+        // close() and clear() forget the sources still to be created.
+        if (!protectedThis || !protectedThis->m_pendingSources.contains(id)) {
+            completionHandler({ "Source is no longer needed"_s, WebCore::MediaAccessDenialReason::InvalidAccess }, { }, { });
+            return;
+        }
+        protectedThis->createMediaSource(id, device, WTF::move(hashSalts), WTF::move(mediaConstraints), shouldUseGPUProcessRemoteFrames, pageIdentifier, WTF::move(completionHandler));
+        protectedThis->runPendingActions(id);
+    });
+}
+
+bool UserMediaCaptureManagerProxy::waitForPendingSource(RealtimeMediaSourceIdentifier id, Function<void()>&& action)
+{
+    auto iterator = m_pendingSources.find(id);
+    if (iterator == m_pendingSources.end())
+        return false;
+    iterator->value.append(WTF::move(action));
+    return true;
+}
+
+void UserMediaCaptureManagerProxy::runPendingActions(RealtimeMediaSourceIdentifier id)
+{
+    // Taken out first: the actions call the message handlers again, which must no longer wait.
+    auto actions = m_pendingSources.take(id);
+    for (auto& action : actions)
+        action();
+}
+#endif
+
+void UserMediaCaptureManagerProxy::createMediaSource(RealtimeMediaSourceIdentifier id, const CaptureDevice& device, WebCore::MediaDeviceHashSalts&& hashSalts, MediaConstraints&& mediaConstraints, bool shouldUseGPUProcessRemoteFrames, PageIdentifier pageIdentifier, CreateSourceCallback&& completionHandler)
 {
     if (!m_connectionProxy->willStartCapture(device.type(), pageIdentifier)) {
         completionHandler({ "Request is not allowed"_s, WebCore::MediaAccessDenialReason::PermissionDenied }, { }, { });
         return;
     }
-
-#if !PLATFORM(COCOA)
-    // Glass: only cameras are opened here on Windows. Microphones (and display capture) stay in the web process,
-    // and there is no audio transport back to it, so refuse anything else a web process asks for.
-    if (device.type() != WebCore::CaptureDevice::DeviceType::Camera) {
-        completionHandler({ "Request is not allowed"_s, WebCore::MediaAccessDenialReason::PermissionDenied }, { }, { });
-        return;
-    }
-#endif
 
     auto* constraints = mediaConstraints.isValid ? &mediaConstraints : nullptr;
 
@@ -723,6 +807,10 @@ void UserMediaCaptureManagerProxy::createMediaSourceForCaptureDeviceWithConstrai
 
 void UserMediaCaptureManagerProxy::startProducingData(RealtimeMediaSourceIdentifier id, WebCore::PageIdentifier pageIdentifier)
 {
+#if !PLATFORM(COCOA)
+    if (waitForPendingSource(id, [this, id, pageIdentifier] { startProducingData(id, pageIdentifier); }))
+        return;
+#endif
     RefPtr proxy = m_proxies.get(id);
     if (!proxy)
         return;
@@ -781,12 +869,20 @@ void UserMediaCaptureManagerProxy::reapplyCaptureEnvironment(WebCore::PageIdenti
 
 void UserMediaCaptureManagerProxy::stopProducingData(RealtimeMediaSourceIdentifier id)
 {
+#if !PLATFORM(COCOA)
+    if (waitForPendingSource(id, [this, id] { stopProducingData(id); }))
+        return;
+#endif
     if (RefPtr proxy = m_proxies.get(id))
         proxy->stop();
 }
 
 void UserMediaCaptureManagerProxy::removeSource(RealtimeMediaSourceIdentifier id)
 {
+#if !PLATFORM(COCOA)
+    if (waitForPendingSource(id, [this, id] { removeSource(id); }))
+        return;
+#endif
     RefPtr removedProxy = m_proxies.take(id);
     if (!removedProxy)
         return;
@@ -832,6 +928,12 @@ void UserMediaCaptureManagerProxy::capabilities(RealtimeMediaSourceIdentifier id
 
 void UserMediaCaptureManagerProxy::applyConstraints(RealtimeMediaSourceIdentifier id, WebCore::MediaConstraints&& constraints)
 {
+#if !PLATFORM(COCOA)
+    if (m_pendingSources.contains(id)) {
+        waitForPendingSource(id, [this, id, constraints = WTF::move(constraints)]() mutable { applyConstraints(id, WTF::move(constraints)); });
+        return;
+    }
+#endif
     RefPtr proxy = m_proxies.get(id);
     if (!proxy) {
         protect(m_connectionProxy->connection())->send(Messages::UserMediaCaptureManager::ApplyConstraintsFailed(id, { }, "Unknown source"_s), 0);
@@ -854,6 +956,23 @@ void UserMediaCaptureManagerProxy::applyConstraints(RealtimeMediaSourceIdentifie
 
 void UserMediaCaptureManagerProxy::clone(RealtimeMediaSourceIdentifier clonedID, RealtimeMediaSourceIdentifier newSourceID, WebCore::PageIdentifier pageIdentifier)
 {
+#if !PLATFORM(COCOA)
+    MESSAGE_CHECK(!m_pendingSources.contains(newSourceID));
+    if (m_pendingSources.contains(clonedID)) {
+        // What the web process asks of the clone has to wait too.
+        m_pendingSources.add(newSourceID, Vector<Function<void()>> { });
+        waitForPendingSource(clonedID, [this, clonedID, newSourceID, pageIdentifier] {
+            auto actions = m_pendingSources.take(newSourceID);
+            // Creating the original may have failed (the web process has been told, and ends it and its clones).
+            if (!m_proxies.contains(clonedID))
+                return;
+            clone(clonedID, newSourceID, pageIdentifier);
+            for (auto& action : actions)
+                action();
+        });
+        return;
+    }
+#endif
     MESSAGE_CHECK(m_proxies.contains(clonedID));
     MESSAGE_CHECK(!m_proxies.contains(newSourceID));
     if (RefPtr proxy = m_proxies.get(clonedID)) {
@@ -919,12 +1038,20 @@ void UserMediaCaptureManagerProxy::getPhotoSettings(RealtimeMediaSourceIdentifie
 
 void UserMediaCaptureManagerProxy::endProducingData(RealtimeMediaSourceIdentifier sourceID)
 {
+#if !PLATFORM(COCOA)
+    if (waitForPendingSource(sourceID, [this, sourceID] { endProducingData(sourceID); }))
+        return;
+#endif
     if (RefPtr proxy = m_proxies.get(sourceID))
         proxy->end();
 }
 
 void UserMediaCaptureManagerProxy::setShouldApplyRotation(RealtimeMediaSourceIdentifier sourceID)
 {
+#if !PLATFORM(COCOA)
+    if (waitForPendingSource(sourceID, [this, sourceID] { setShouldApplyRotation(sourceID); }))
+        return;
+#endif
     if (RefPtr proxy = m_proxies.get(sourceID))
         proxy->setShouldApplyRotation();
 }
@@ -937,11 +1064,17 @@ void UserMediaCaptureManagerProxy::setIsInBackground(RealtimeMediaSourceIdentifi
 
 void UserMediaCaptureManagerProxy::clear()
 {
+#if !PLATFORM(COCOA)
+    m_pendingSources.clear();
+#endif
     m_proxies.clear();
 }
 
 void UserMediaCaptureManagerProxy::close()
 {
+#if !PLATFORM(COCOA)
+    m_pendingSources.clear();
+#endif
     auto proxies = std::exchange(m_proxies, { });
     for (auto& proxy : borrow(proxies).values())
         proxy->stop();
@@ -959,6 +1092,10 @@ void UserMediaCaptureManagerProxy::rotationAngleForCaptureDeviceChanged(const St
 
 bool UserMediaCaptureManagerProxy::hasSourceProxies() const
 {
+#if !PLATFORM(COCOA)
+    if (!m_pendingSources.isEmpty())
+        return true;
+#endif
     return !m_proxies.isEmpty();
 }
 

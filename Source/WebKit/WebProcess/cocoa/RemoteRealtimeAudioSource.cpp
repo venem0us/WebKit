@@ -26,10 +26,20 @@
 #include "config.h"
 #include "RemoteRealtimeAudioSource.h"
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: also the stand-in for a microphone opened in the GPU process on Windows (GStreamer).
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "GPUProcessConnection.h"
+#if PLATFORM(COCOA)
 #include "UserMediaCaptureManager.h"
+#else
+// Glass: this folder's UserMediaCaptureManager.h is Cocoa-only; the GStreamer port's is in WebProcess/glib.
+#include "../glib/UserMediaCaptureManager.h"
+#include "Logging.h"
+#include <WebCore/GStreamerAudioData.h>
+#include <WebCore/GStreamerAudioStreamDescription.h>
+#include <WebCore/GStreamerCommon.h>
+#endif
 #include "UserMediaCaptureManagerProxyMessages.h"
 #include "WebProcess.h"
 
@@ -53,17 +63,70 @@ RemoteRealtimeAudioSource::RemoteRealtimeAudioSource(RealtimeMediaSourceIdentifi
 
 RemoteRealtimeAudioSource::~RemoteRealtimeAudioSource() = default;
 
+#if PLATFORM(COCOA)
 void RemoteRealtimeAudioSource::remoteAudioSamplesAvailable(const MediaTime& time, const PlatformAudioData& data, const AudioStreamDescription& description, size_t size)
 {
     ASSERT(!isMainRunLoop());
     audioSamplesAvailable(time, data, description, size);
 }
+#else
+void RemoteRealtimeAudioSource::remoteAudioSamplesAvailable(std::span<const uint8_t> samples, String&& caps, const MediaTime& presentationTime, GstClockTime minLatency, GstClockTime maxLatency)
+{
+    ASSERT(!isMainRunLoop());
+
+    // The format rarely changes: parse it only then.
+    if (caps != m_capsString) {
+        m_capsString = WTF::move(caps);
+        m_caps = adoptGRef(gst_caps_from_string(makeUTF8CString(m_capsString).legacyCStringPointer()));
+        // The consumers cut the samples at arbitrary frame counts, which only works for interleaved ones.
+        if (!m_caps || !gst_audio_info_from_caps(&m_info, m_caps.get()) || GST_AUDIO_INFO_LAYOUT(&m_info) != GST_AUDIO_LAYOUT_INTERLEAVED || GST_AUDIO_INFO_BPF(&m_info) <= 0 || GST_AUDIO_INFO_RATE(&m_info) <= 0) {
+            RELEASE_LOG_ERROR(WebRTC, "Dropping microphone samples in an unusable format for source %llu", identifier().toUInt64());
+            m_caps = nullptr;
+        }
+    }
+
+    m_minLatency = minLatency;
+    m_maxLatency = maxLatency;
+
+    if (!m_caps || samples.empty() || samples.size() % GST_AUDIO_INFO_BPF(&m_info))
+        return;
+
+    // The samples are the message's own, so copy them.
+    auto buffer = adoptGRef(gst_buffer_new_memdup(samples.data(), samples.size()));
+    if (!buffer)
+        return;
+    size_t numberOfFrames = samples.size() / GST_AUDIO_INFO_BPF(&m_info);
+    if (presentationTime.isValid())
+        GST_BUFFER_PTS(buffer.get()) = toGstClockTime(presentationTime);
+    GST_BUFFER_DURATION(buffer.get()) = gst_util_uint64_scale(numberOfFrames, GST_SECOND, GST_AUDIO_INFO_RATE(&m_info));
+    GST_BUFFER_FLAG_SET(buffer.get(), GST_BUFFER_FLAG_LIVE);
+
+    GStreamerAudioData data(adoptGRef(gst_sample_new(buffer.get(), m_caps.get(), nullptr, nullptr)), m_info);
+    GStreamerAudioStreamDescription description(m_info);
+    audioSamplesAvailable(presentationTime, data, description, numberOfFrames);
+}
+
+std::pair<GstClockTime, GstClockTime> RemoteRealtimeAudioSource::queryCaptureLatency() const
+{
+    // Room for the way from the GPU process, so that a pipeline playing the track doesn't get its samples late.
+    static constexpr GstClockTime transportLatency = 10 * GST_MSECOND;
+
+    GstClockTime minLatency = m_minLatency;
+    GstClockTime maxLatency = m_maxLatency;
+    if (GST_CLOCK_TIME_IS_VALID(minLatency))
+        minLatency += transportLatency;
+    if (GST_CLOCK_TIME_IS_VALID(maxLatency))
+        maxLatency += transportLatency;
+    return { minLatency, maxLatency };
+}
+#endif
 
 void RemoteRealtimeAudioSource::setIsInBackground(bool value)
 {
     Ref { connection() }->send(Messages::UserMediaCaptureManagerProxy::SetIsInBackground { identifier(), value }, 0);
 }
 
+#if PLATFORM(COCOA)
 void RemoteRealtimeAudioSource::setDescription(const WebCore::CAAudioStreamDescription& description)
 {
     m_description = description;
@@ -76,6 +139,7 @@ const WebCore::AudioStreamDescription* RemoteRealtimeAudioSource::audioStreamDes
 
     return &m_description.value();
 }
+#endif
 
 }
 

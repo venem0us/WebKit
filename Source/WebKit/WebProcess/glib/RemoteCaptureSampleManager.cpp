@@ -28,6 +28,7 @@
 
 #if PLATFORM(WIN) && USE(GSTREAMER) && ENABLE(MEDIA_STREAM)
 
+#include "../cocoa/RemoteRealtimeAudioSource.h"
 #include "../cocoa/RemoteRealtimeVideoSource.h"
 #include "Logging.h"
 #include "RemoteCaptureSampleManagerMessages.h"
@@ -85,6 +86,20 @@ void RemoteCaptureSampleManager::setConnection(RefPtr<IPC::Connection>&& connect
         newConnection->addWorkQueueMessageReceiver(Messages::RemoteCaptureSampleManager::messageReceiverName(), m_queue, *this);
 }
 
+void RemoteCaptureSampleManager::addSource(Ref<RemoteRealtimeAudioSource>&& source)
+{
+    ASSERT(isMainRunLoop());
+    // As for cameras below: samples are rebuilt with GStreamer on m_queue.
+    ensureGStreamerInitialized();
+    setConnection(Ref { source->connection() });
+
+    m_queue->dispatch([this, protectedThis = Ref { *this }, source = WTF::move(source)]() mutable {
+        auto identifier = source->identifier();
+        ASSERT(!m_audioSources.contains(identifier));
+        m_audioSources.add(identifier, WTF::move(source));
+    });
+}
+
 void RemoteCaptureSampleManager::addSource(Ref<RemoteRealtimeVideoSource>&& source)
 {
     ASSERT(isMainRunLoop());
@@ -106,6 +121,7 @@ void RemoteCaptureSampleManager::removeSource(RealtimeMediaSourceIdentifier iden
 {
     ASSERT(isMainRunLoop());
     m_queue->dispatch([this, protectedThis = Ref { *this }, identifier] {
+        m_audioSources.remove(identifier);
         m_videoSources.remove(identifier);
     });
 }
@@ -114,6 +130,18 @@ void RemoteCaptureSampleManager::didUpdateSourceConnection(IPC::Connection& conn
 {
     ASSERT(isMainRunLoop());
     setConnection(&connection);
+}
+
+void RemoteCaptureSampleManager::audioSamplesAvailableGStreamer(RealtimeMediaSourceIdentifier identifier, std::span<const uint8_t> samples, String&& caps, MediaTime presentationTime, uint64_t minLatency, uint64_t maxLatency)
+{
+    RELEASE_ASSERT(!isMainRunLoop());
+
+    auto iterator = m_audioSources.find(identifier);
+    if (iterator == m_audioSources.end()) {
+        RELEASE_LOG_ERROR(WebRTC, "Unable to find source %llu for audioSamplesAvailableGStreamer", identifier.toUInt64());
+        return;
+    }
+    Ref { iterator->value }->remoteAudioSamplesAvailable(samples, WTF::move(caps), presentationTime, minLatency, maxLatency);
 }
 
 // Each plane must lie inside the frame's shared memory before GStreamer reads it.

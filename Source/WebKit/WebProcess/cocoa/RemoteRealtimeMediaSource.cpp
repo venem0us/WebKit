@@ -204,11 +204,14 @@ void RemoteRealtimeMediaSource::gpuProcessConnectionDidClose(GPUProcessConnectio
 
     if (isProducingData())
         startProducingData();
+#if PLATFORM(COCOA)
+    // Glass: there is no voice detection elsewhere, and this would open a microphone that the page has muted.
     else if (isAudio() && !interrupted()) {
         // To be able to reenable voice detection, we have to restart the source.
         startProducingData();
         stopProducingData();
     }
+#endif
 }
 #endif
 

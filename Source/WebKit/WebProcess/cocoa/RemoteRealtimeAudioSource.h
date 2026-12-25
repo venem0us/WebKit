@@ -25,10 +25,17 @@
 
 #pragma once
 
-#if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
+// Glass: also the stand-in for a microphone opened in the GPU process on Windows (GStreamer).
+#if (PLATFORM(COCOA) || (PLATFORM(WIN) && USE(GSTREAMER))) && ENABLE(MEDIA_STREAM)
 
 #include "RemoteRealtimeMediaSource.h"
+#if PLATFORM(COCOA)
 #include <WebCore/CAAudioStreamDescription.h>
+#else
+#include <WebCore/GRefPtrGStreamer.h>
+#include <atomic>
+#include <gst/audio/audio.h>
+#endif
 
 namespace WebKit {
 
@@ -37,16 +44,34 @@ public:
     static Ref<WebCore::RealtimeMediaSource> create(const WebCore::CaptureDevice&, const WebCore::MediaConstraints*, WebCore::MediaDeviceHashSalts&&, UserMediaCaptureManager&, bool shouldCaptureInGPUProcess, std::optional<WebCore::PageIdentifier>);
     ~RemoteRealtimeAudioSource();
 
+#if PLATFORM(COCOA)
     void remoteAudioSamplesAvailable(const WTF::MediaTime&, const WebCore::PlatformAudioData&, const WebCore::AudioStreamDescription&, size_t);
     NODELETE void setDescription(const WebCore::CAAudioStreamDescription&);
+#else
+    // On the RemoteCaptureSampleManager's queue: a few milliseconds of interleaved samples, in the format `caps` gives.
+    void remoteAudioSamplesAvailable(std::span<const uint8_t> samples, String&& caps, const MediaTime& presentationTime, GstClockTime minLatency, GstClockTime maxLatency);
+#endif
 
 private:
     RemoteRealtimeAudioSource(WebCore::RealtimeMediaSourceIdentifier, const WebCore::CaptureDevice&, const WebCore::MediaConstraints*, WebCore::MediaDeviceHashSalts&&, UserMediaCaptureManager&, bool shouldCaptureInGPUProcess, std::optional<WebCore::PageIdentifier>);
 
     void setIsInBackground(bool) final;
+#if PLATFORM(COCOA)
     const WebCore::AudioStreamDescription* audioStreamDescription() const final;
 
     std::optional<WebCore::CAAudioStreamDescription> m_description;
+#else
+    std::pair<GstClockTime, GstClockTime> queryCaptureLatency() const final;
+
+    // The format of the last samples, used on the RemoteCaptureSampleManager's queue only. m_caps is null if it is unusable.
+    String m_capsString;
+    GRefPtr<GstCaps> m_caps;
+    GstAudioInfo m_info;
+
+    // The capture's latency as the GPU process measured it. Set on that queue, read by the pipelines that play the track.
+    std::atomic<GstClockTime> m_minLatency { GST_CLOCK_TIME_NONE };
+    std::atomic<GstClockTime> m_maxLatency { GST_CLOCK_TIME_NONE };
+#endif
 };
 
 } // namespace WebKit
