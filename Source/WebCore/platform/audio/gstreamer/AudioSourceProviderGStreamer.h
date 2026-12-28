@@ -27,6 +27,7 @@
 #include "WebAudioSourceProvider.h"
 #include <atomic>
 #include <gst/gst.h>
+#include <limits>
 #include <wtf/Forward.h>
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
@@ -78,6 +79,7 @@ private:
     void initialize();
     void copyGStreamerBuffersToAudioChannel(GstAdapter*, AudioBus&, int, size_t);
     void provideLiveCaptureInput(AudioBus&, size_t framesToProcess) WTF_REQUIRES_LOCK(m_adapterLock);
+    size_t liveCaptureFramesToSkip(size_t availableFrames, size_t framesToProcess, size_t sampleRate) WTF_REQUIRES_LOCK(m_adapterLock);
 
     void determineSampleRate(const GstCaps*);
 
@@ -104,6 +106,10 @@ private:
     bool m_isLiveCapture { false };
     std::atomic<int> m_sampleRate { 0 };
     bool m_isBuffering WTF_GUARDED_BY_LOCK(m_adapterLock) { true };
+    bool m_hasStartedLiveCapture WTF_GUARDED_BY_LOCK(m_adapterLock) { false };
+    // The fewest frames left after a render quantum, and the frames rendered, since the surplus was last checked.
+    size_t m_fewestFramesLeft WTF_GUARDED_BY_LOCK(m_adapterLock) { std::numeric_limits<size_t>::max() };
+    size_t m_framesSinceSurplusCheck WTF_GUARDED_BY_LOCK(m_adapterLock) { 0 };
 };
 
 }

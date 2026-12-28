@@ -24,6 +24,7 @@
 #include "AudioBus.h"
 #include "AudioSourceProviderClient.h"
 #include "GStreamerCommon.h"
+#include <array>
 #include <gst/app/gstappsink.h>
 #include <gst/audio/audio-info.h>
 #include <gst/base/gstadapter.h>
@@ -63,6 +64,14 @@ static void initializeAudioSourceProviderDebugCategory()
 
 // Audio buffered for live capture sources before output starts, and again after an underflow.
 static constexpr size_t liveCapturePrebufferMs = 40;
+
+// Live capture audio that stays queued is delay the user hears, and nothing else ever removes it. If more than
+// liveCaptureReserveMs was left at every moment of the last liveCaptureSurplusCheckMs, the rest is not needed to ride out
+// late buffers. Less than liveCaptureMinimumSurplusMs is not worth a cut.
+static constexpr size_t liveCaptureReserveMs = 40;
+static constexpr size_t liveCaptureSurplusCheckMs = 5000;
+static constexpr size_t liveCaptureMinimumSurplusMs = 10;
+static constexpr size_t liveCaptureCrossFadeFrames = 128;
 
 static void onGStreamerDeinterleavePadAddedCallback(GstElement*, GstPad* pad, AudioSourceProviderGStreamer* provider)
 {
@@ -292,6 +301,23 @@ void AudioSourceProviderGStreamer::provideInput(AudioBus& bus, size_t framesToPr
     }
 }
 
+size_t AudioSourceProviderGStreamer::liveCaptureFramesToSkip(size_t availableFrames, size_t framesToProcess, size_t sampleRate)
+{
+    ASSERT(availableFrames >= framesToProcess);
+    m_fewestFramesLeft = std::min(m_fewestFramesLeft, availableFrames - framesToProcess);
+    m_framesSinceSurplusCheck += framesToProcess;
+    if (m_framesSinceSurplusCheck < sampleRate * liveCaptureSurplusCheckMs / 1000)
+        return 0;
+
+    size_t fewestFramesLeft = std::exchange(m_fewestFramesLeft, std::numeric_limits<size_t>::max());
+    m_framesSinceSurplusCheck = 0;
+
+    size_t reserve = sampleRate * liveCaptureReserveMs / 1000;
+    if (fewestFramesLeft < reserve + sampleRate * liveCaptureMinimumSurplusMs / 1000)
+        return 0;
+    return fewestFramesLeft - reserve;
+}
+
 void AudioSourceProviderGStreamer::provideLiveCaptureInput(AudioBus& bus, size_t framesToProcess)
 {
     unsigned numberOfChannels = bus.numberOfChannels();
@@ -317,6 +343,18 @@ void AudioSourceProviderGStreamer::provideLiveCaptureInput(AudioBus& bus, size_t
             return;
         }
         m_isBuffering = false;
+        m_fewestFramesLeft = std::numeric_limits<size_t>::max();
+        m_framesSinceSurplusCheck = 0;
+
+        // Everything captured while the pipeline was being set up arrives at once. Start with the newest audio: nothing
+        // was heard yet, so the cut is inaudible. After an underflow keep it all, late buffers have to be expected then.
+        if (!std::exchange(m_hasStartedLiveCapture, true) && available > prebufferFrames) {
+            size_t surplus = available - prebufferFrames;
+            ASP_DEBUG("Starting live capture, dropping %zu of %zu queued frames", surplus, available);
+            for (unsigned channel = 0; channel < numberOfChannels; ++channel)
+                gst_adapter_flush(m_adapters.find(channel + 1)->value.get(), surplus * sizeof(float));
+            available = prebufferFrames;
+        }
     }
 
     if (available < framesToProcess) {
@@ -326,8 +364,30 @@ void AudioSourceProviderGStreamer::provideLiveCaptureInput(AudioBus& bus, size_t
         return;
     }
 
-    for (unsigned channel = 0; channel < numberOfChannels; ++channel)
-        copyGStreamerBuffersToAudioChannel(m_adapters.find(channel + 1)->value.get(), bus, channel, framesToProcess);
+    size_t framesToSkip = liveCaptureFramesToSkip(available, framesToProcess, sampleRate);
+    if (framesToSkip)
+        ASP_DEBUG("Dropping %zu of %zu queued live capture frames", framesToSkip, available);
+
+    for (unsigned channel = 0; channel < numberOfChannels; ++channel) {
+        auto* adapter = m_adapters.find(channel + 1)->value.get();
+        if (!framesToSkip) {
+            copyGStreamerBuffersToAudioChannel(adapter, bus, channel, framesToProcess);
+            continue;
+        }
+
+        // Fade from the audio that was due into the audio after the cut, so that it doesn't click.
+        std::array<float, liveCaptureCrossFadeFrames> audioBeforeCut;
+        size_t fadeFrames = std::min(framesToProcess, audioBeforeCut.size());
+        gst_adapter_copy(adapter, audioBeforeCut.data(), 0, fadeFrames * sizeof(float));
+        gst_adapter_flush(adapter, framesToSkip * sizeof(float));
+        copyGStreamerBuffersToAudioChannel(adapter, bus, channel, framesToProcess);
+
+        auto output = bus.channel(channel)->mutableSpan();
+        for (size_t frame = 0; frame < fadeFrames; ++frame) {
+            float progress = static_cast<float>(frame + 1) / (fadeFrames + 1);
+            output[frame] = audioBeforeCut[frame] + (output[frame] - audioBeforeCut[frame]) * progress;
+        }
+    }
 }
 
 GstFlowReturn AudioSourceProviderGStreamer::handleSample(GstAppSink* sink)
@@ -582,6 +642,7 @@ void AudioSourceProviderGStreamer::clearAdapters()
     for (auto& adapter : m_adapters.values())
         gst_adapter_clear(adapter.get());
     m_isBuffering = true;
+    m_hasStartedLiveCapture = false;
 }
 
 #undef GST_CAT_DEFAULT
