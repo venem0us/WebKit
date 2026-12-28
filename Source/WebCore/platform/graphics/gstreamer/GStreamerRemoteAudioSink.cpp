@@ -70,10 +70,28 @@ public:
         Locker locker { m_lock };
         return m_deviceId.isolatedCopy();
     }
-    void setStream(RefPtr<RemoteAudioOutputStream>&& stream)
+    void setStream(RefPtr<RemoteAudioOutputStream>&& stream, Seconds slotDuration = 0_s)
     {
         Locker locker { m_lock };
         m_stream = WTF::move(stream);
+        m_slotDuration = slotDuration;
+        ringBufferDelayInSeconds = 0;
+    }
+
+    // What waits in the sink's own ring buffer, as of the last write to it.
+    std::atomic<double> ringBufferDelayInSeconds { 0 };
+
+    RemoteAudioSinkDelay delay() const
+    {
+        Locker locker { m_lock };
+        if (!m_stream || m_stream->hasFailed())
+            return { };
+        // The shared memory can't go away meanwhile: m_stream holds it.
+        auto& header = *reinterpret_cast<RemoteAudioRingHeader*>(m_stream->memory().data());
+        auto written = header.written.load(std::memory_order_acquire);
+        auto slots = std::min<uint64_t>(written - std::min(written, header.consumed.load(std::memory_order_acquire)), RemoteAudioOutputParameters::maximumSlots);
+        auto queued = Seconds::fromNanoseconds(std::max<int64_t>(0, header.queuedNanoseconds.load(std::memory_order_relaxed)));
+        return { queued, Seconds(ringBufferDelayInSeconds.load()) + m_slotDuration * static_cast<double>(slots) + queued };
     }
     void setDevice(const String& deviceId)
     {
@@ -99,6 +117,7 @@ private:
     String m_role WTF_GUARDED_BY_LOCK(m_lock);
     String m_deviceId WTF_GUARDED_BY_LOCK(m_lock);
     RefPtr<RemoteAudioOutputStream> m_stream WTF_GUARDED_BY_LOCK(m_lock);
+    Seconds m_slotDuration WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 namespace WebCore {
@@ -138,6 +157,9 @@ struct _GlassRemoteAudioRingBufferPrivate {
     bool running WTF_GUARDED_BY_LOCK(lock) { false };
     bool quit WTF_GUARDED_BY_LOCK(lock) { false };
     std::atomic<uint64_t> written { 0 };
+    // Web Audio: where the last write to the ring buffer ended, in frames from its segment base.
+    std::atomic<uint64_t> committedFrames { 0 };
+    bool waitsForWriter { false }; // set before the thread starts
     bool loggedFailure { false };
 };
 
@@ -153,6 +175,19 @@ static std::span<uint8_t> ringSlot(GlassRemoteAudioRingBufferPrivate& priv, uint
 {
     auto slotBytes = priv.parameters.slotBytes();
     return priv.stream->memory().subspan(sizeof(RemoteAudioRingHeader) + (index % priv.parameters.slotCount) * slotBytes, slotBytes);
+}
+
+// Web Audio's sound is placed by the system clock, while this ring buffer is emptied at the speed of the audio device.
+// Whatever is written behind the read position is dropped, and once the reader has passed the writer (a slow page, a
+// device clock that runs a little fast) nothing brings them together again: the page stays silent. So the reader waits
+// here instead. The GPU process plays silence meanwhile, and the sound goes on, that much later.
+static bool isAheadOfWriter(GlassRemoteAudioRingBufferPrivate& priv, GstAudioRingBuffer* ringBuffer)
+{
+    // A writer that waits for room has filled everything up to the read position, and needs it to move.
+    if (!priv.waitsForWriter || g_atomic_int_get(&ringBuffer->waiting))
+        return false;
+    auto segment = gst_audio_ring_buffer_get_segdone(ringBuffer) - gst_audio_ring_buffer_get_segbase(ringBuffer);
+    return (segment + 1) * ringBuffer->samples_per_seg > priv.committedFrames.load(std::memory_order_acquire);
 }
 
 // The device thread of this ring buffer. While started, keeps the shared slots full; the GPU process signals the
@@ -197,7 +232,12 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
             return priv.running;
         };
         uint64_t written = priv.written.load(std::memory_order_relaxed);
+        bool isWaitingForWriter = false;
         while (written - std::min(written, header.consumed.load(std::memory_order_acquire)) < priv.parameters.slotCount && isRunning()) {
+            if (isAheadOfWriter(priv, ringBuffer)) {
+                isWaitingForWriter = true;
+                break;
+            }
             gint segment;
             guint8* data;
             gint length;
@@ -214,8 +254,9 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
             priv.written.store(written, std::memory_order_relaxed);
             header.written.store(written, std::memory_order_release);
         }
-        // Wakes when the GPU process takes a slot; the timeout covers a lost wake-up and a stop.
-        priv.stream->waitForWakeUp(slotDuration * 2);
+        // Wakes when the GPU process takes a slot; the timeout covers a lost wake-up and a stop. New sound from the
+        // writer doesn't wake it, so look again soon when that is what's missing.
+        priv.stream->waitForWakeUp(isWaitingForWriter ? slotDuration / 4 : slotDuration * 2);
     }
 }
 
@@ -252,7 +293,7 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     // The sink writes each sample at (its clock + delay), and delay() counts the slots plus what the GPU process
     // holds. Writes that land before what has been handed over are dropped, so the ring buffer must be longer than
     // that delay: Web Audio asks for 50 ms, less than its slots plus the GPU process's queue, and its sound was
-    // all dropped. A longer ring doesn't add latency: the sink still writes at clock + delay.
+    // all dropped. A longer ring doesn't add latency then: the sink still writes at clock + delay.
     auto neededSegments = static_cast<gint>(parameters.delaySlots() + 2);
     // Calls play without a clock (sync=false): new sound is appended to what waits, so a backlog stays. This limits it.
     if (parameters.isLowLatency() || spec->segtotal < neededSegments)
@@ -260,11 +301,20 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     // What a live pipeline (Web Audio, calls) waits before playing: that delay and one segment to be in time. Left
     // unset, it is the whole ring buffer.
     spec->seglatency = static_cast<gint>(parameters.delaySlots() + 1);
+    // Web Audio never runs on this sink's clock (see createRemoteAudioSinkIfEnabled), so nothing takes delay() off
+    // again: what the GPU process holds came on top of a wait that already included it. And after a slow start the
+    // ring buffer stays full, so its whole length is delay. The slots are filled as soon as playback starts, so sound
+    // has to be written further ahead than those; two segments more leave time for a page that renders late.
+    bool isWebAudio = parameters.role == "webaudio"_s;
+    if (isWebAudio) {
+        spec->seglatency = static_cast<gint>(parameters.slotCount + 2);
+        spec->segtotal = spec->seglatency + 2;
+    }
 
     auto stream = priv.state->channel->open(parameters);
     if (!stream || stream->memory().size() < parameters.memorySize())
         return FALSE;
-    priv.state->setStream(stream.copyRef());
+    priv.state->setStream(stream.copyRef(), Seconds(static_cast<double>(parameters.slotFrames) / parameters.sampleRate));
 
     ringBuffer->size = static_cast<gsize>(spec->segtotal) * spec->segsize;
     ringBuffer->memory = static_cast<guint8*>(g_malloc(ringBuffer->size));
@@ -273,6 +323,8 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     priv.stream = WTF::move(stream);
     priv.parameters = WTF::move(parameters);
     priv.written = 0;
+    priv.committedFrames = 0;
+    priv.waitsForWriter = isWebAudio;
     priv.loggedFailure = false;
     {
         Locker locker { priv.lock };
@@ -339,8 +391,24 @@ static gboolean ringBufferStop(GstAudioRingBuffer* ringBuffer)
     return TRUE;
 }
 
+static guint ringBufferCommit(GstAudioRingBuffer* ringBuffer, guint64* sample, guint8* data, gint inSamples, gint outSamples, gint* accumulator)
+{
+    auto written = GST_AUDIO_RING_BUFFER_CLASS(glass_remote_audio_ring_buffer_parent_class)->commit(ringBuffer, sample, data, inSamples, outSamples, accumulator);
+    auto& priv = *reinterpret_cast<GlassRemoteAudioRingBuffer*>(ringBuffer)->priv;
+    if (!priv.waitsForWriter)
+        return written;
+
+    priv.committedFrames.store(*sample, std::memory_order_release);
+    auto readFrames = (gst_audio_ring_buffer_get_segdone(ringBuffer) - gst_audio_ring_buffer_get_segbase(ringBuffer)) * ringBuffer->samples_per_seg;
+    if (auto rate = GST_AUDIO_INFO_RATE(&ringBuffer->spec.info); rate > 0 && priv.state)
+        priv.state->ringBufferDelayInSeconds = static_cast<double>(*sample - std::min<uint64_t>(*sample, readFrames)) / rate;
+    return written;
+}
+
 static void ringBufferClearAll(GstAudioRingBuffer* ringBuffer)
 {
+    // The positions start again (gst_audio_ring_buffer_set_sample) or what was written is gone (a flush).
+    reinterpret_cast<GlassRemoteAudioRingBuffer*>(ringBuffer)->priv->committedFrames = 0;
     GST_AUDIO_RING_BUFFER_CLASS(glass_remote_audio_ring_buffer_parent_class)->clear_all(ringBuffer);
     remoteAudioRequestFlush(*reinterpret_cast<GlassRemoteAudioRingBuffer*>(ringBuffer)->priv);
 }
@@ -378,6 +446,7 @@ static void glass_remote_audio_ring_buffer_class_init(GlassRemoteAudioRingBuffer
     ringBufferClass->resume = GST_DEBUG_FUNCPTR(ringBufferStart);
     ringBufferClass->pause = GST_DEBUG_FUNCPTR(ringBufferPause);
     ringBufferClass->stop = GST_DEBUG_FUNCPTR(ringBufferStop);
+    ringBufferClass->commit = GST_DEBUG_FUNCPTR(ringBufferCommit);
     ringBufferClass->clear_all = GST_DEBUG_FUNCPTR(ringBufferClearAll);
     ringBufferClass->delay = GST_DEBUG_FUNCPTR(ringBufferDelay);
 }
@@ -457,6 +526,10 @@ GstElement* createRemoteAudioSinkIfEnabled(const String& role, const String& dev
 
     auto* sink = reinterpret_cast<GlassRemoteAudioSink*>(g_object_new(glass_remote_audio_sink_get_type(), nullptr));
     sink->priv->state = RemoteAudioSinkState::create(channel.releaseNonNull(), role, deviceId);
+    // Web Audio's pipeline is started before its sink has a format, so it takes the system clock. Make sure of that:
+    // the sink's ring buffer is too short for its own clock, which runs behind by everything delay() counts.
+    if (role == "webaudio"_s)
+        g_object_set(sink, "provide-clock", FALSE, nullptr);
     return GST_ELEMENT_CAST(sink);
 }
 
@@ -487,6 +560,16 @@ bool remoteAudioSinkSetDevice(GstElement* element, const String& deviceId)
     // The next stream opens on it too (a format change re-acquires the ring buffer).
     state->setDevice(deviceId);
     return true;
+}
+
+std::optional<RemoteAudioSinkDelay> remoteAudioSinkDelay(GstElement* element)
+{
+    if (!element || !G_TYPE_CHECK_INSTANCE_TYPE(element, glass_remote_audio_sink_get_type()))
+        return std::nullopt;
+    auto& state = reinterpret_cast<GlassRemoteAudioSink*>(element)->priv->state;
+    if (!state)
+        return std::nullopt;
+    return state->delay();
 }
 
 } // namespace WebCore

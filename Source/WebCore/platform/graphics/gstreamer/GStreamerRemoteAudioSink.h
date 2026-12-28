@@ -38,6 +38,7 @@
 #include "GRefPtrGStreamer.h"
 #include <atomic>
 #include <gst/gst.h>
+#include <optional>
 #include <span>
 #include <wtf/Function.h>
 #include <wtf/Seconds.h>
@@ -129,6 +130,14 @@ bool remoteAudioSinkSetDevice(GstElement*, const String& deviceId);
 
 // Changes the role of the remote sink(s) in `element`, if any, before they start: it picks the buffer sizes.
 void remoteAudioSinkSetRole(GstElement*, const String& role);
+
+struct RemoteAudioSinkDelay {
+    Seconds queued; // taken by the GPU process and not heard yet
+    Seconds total; // everything written to the sink and not heard yet (Web Audio only)
+};
+
+// How far behind the speakers are, or nullopt if `element` isn't a remote sink. Any thread.
+std::optional<RemoteAudioSinkDelay> remoteAudioSinkDelay(GstElement*);
 
 } // namespace WebCore
 

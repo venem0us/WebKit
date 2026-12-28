@@ -30,6 +30,7 @@
 #include "WebKitWebAudioSourceGStreamer.h"
 
 #if OS(WINDOWS)
+#include "GStreamerRemoteAudioSink.h"
 #include "win/AudioHardwareWin.h"
 #endif
 #include <gst/audio/gstaudiobasesink.h>
@@ -316,7 +317,14 @@ MediaTime AudioDestinationGStreamer::outputLatency() const
 {
     if (!m_src)
         return MediaTime::zeroTime();
-    return fromGstClockTime(webkitWebAudioSourceGetOutputLatency(WEBKIT_WEB_AUDIO_SRC(m_src.get())));
+    auto latency = fromGstClockTime(webkitWebAudioSourceGetOutputLatency(WEBKIT_WEB_AUDIO_SRC(m_src.get())));
+#if OS(WINDOWS)
+    // The pipeline's latency ends where the GPU process takes over. After a slow start the pipeline also runs behind
+    // its clock, and the latency worked out from that clock comes out too short, down to 0.
+    if (auto delay = remoteAudioSinkDelay(m_audioSink.get()))
+        return std::max(latency + MediaTime::createWithDouble(delay->queued.seconds()), MediaTime::createWithDouble(delay->total.seconds()));
+#endif
+    return latency;
 }
 
 bool AudioDestinationGStreamer::handleMessage(GstMessage* message, bool handleLatencyMessage)
