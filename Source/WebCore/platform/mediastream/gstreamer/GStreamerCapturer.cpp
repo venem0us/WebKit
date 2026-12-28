@@ -315,8 +315,16 @@ std::pair<GstClockTime, GstClockTime> GStreamerCapturer::queryLatency()
         return { GST_CLOCK_TIME_NONE, GST_CLOCK_TIME_NONE };
 
     GstClockTime minLatency, maxLatency;
-    if (gst_base_sink_query_latency(GST_BASE_SINK_CAST(m_sink.get()), nullptr, nullptr, &minLatency, &maxLatency))
+    gboolean isUpstreamLive = FALSE;
+    if (gst_base_sink_query_latency(GST_BASE_SINK_CAST(m_sink.get()), nullptr, &isUpstreamLive, &minLatency, &maxLatency)) {
+        // A sink that doesn't sync leaves its processing deadline out. Pipelines that play this capture still need
+        // that much time to get it on the way, so report the same latency either way.
+        if (isUpstreamLive && !gst_base_sink_get_sync(GST_BASE_SINK_CAST(m_sink.get()))) {
+            auto deadline = gst_base_sink_get_processing_deadline(GST_BASE_SINK_CAST(m_sink.get()));
+            minLatency = GST_CLOCK_TIME_IS_VALID(maxLatency) ? std::max(minLatency, std::min(minLatency + deadline, maxLatency)) : minLatency + deadline;
+        }
         return { minLatency, maxLatency };
+    }
 
     return { GST_CLOCK_TIME_NONE, GST_CLOCK_TIME_NONE };
 }

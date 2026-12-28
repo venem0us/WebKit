@@ -72,6 +72,12 @@ void GStreamerAudioCapturer::setupPipeline()
 {
     GStreamerCapturer::setupPipeline();
 
+    // Hand over each buffer as it arrives. A sink that syncs to the clock holds it until its time stamp plus the
+    // pipeline's latency, about 9 ms, and in a process without high-resolution timers (the GPU process) that wait ends
+    // on the 15.6 ms system timer, so the sound left in uneven bursts. The time stamps stay as they are, and a live
+    // source sets the pace.
+    g_object_set(sink(), "sync", FALSE, nullptr);
+
     // Moving to another device (setDevice) makes a new sink. The source's callback has to follow, or the source
     // goes silent.
     auto signalId = m_sinkAudioDataCallback.first.newSampleSignalId;
