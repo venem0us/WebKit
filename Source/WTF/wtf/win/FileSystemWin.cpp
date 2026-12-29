@@ -249,14 +249,32 @@ static std::optional<int32_t> volumeSerialNumberForPath(StringImpl* path)
     return serialNumber;
 }
 
+// A stand-in for the serial number of a network drive, made from its letter, when the drive won't tell its own.
+static std::optional<int32_t> networkDriveNumberForPath(StringImpl* path)
+{
+    if (!path || path->length() < 3 || !isASCIIAlpha((*path)[0]) || (*path)[1] != ':')
+        return std::nullopt;
+
+    wchar_t letter = toASCIIUpper((*path)[0]);
+    const wchar_t root[] = { letter, L':', L'\\', L'\0' };
+    if (::GetDriveTypeW(root) != DRIVE_REMOTE)
+        return std::nullopt;
+
+    return letter;
+}
+
 std::optional<int32_t> getFileDeviceId(StringImpl* fsFile)
 {
     auto handle = openFile(fsFile, FileOpenMode::Read);
     if (!handle) {
         // Glass (web process sandbox S4): a web process with a restricted token can't open the user's files, but
-        // SecurityOrigin::canDisplay() still has to tell whether two of them are on the same volume.
-        if (::GetLastError() == ERROR_ACCESS_DENIED)
-            return volumeSerialNumberForPath(fsFile);
+        // SecurityOrigin::canDisplay() still has to tell whether two of them are on the same volume. On a network
+        // drive it is refused the serial number, too.
+        if (::GetLastError() == ERROR_ACCESS_DENIED) {
+            if (auto serialNumber = volumeSerialNumberForPath(fsFile))
+                return serialNumber;
+            return networkDriveNumberForPath(fsFile);
+        }
         return std::nullopt;
     }
 
