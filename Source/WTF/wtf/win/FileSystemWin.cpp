@@ -233,11 +233,32 @@ RefPtr<StringImpl> roamingUserSpecificStorageDirectory()
     return cachedStorageDirectory(CSIDL_APPDATA);
 }
 
+// The serial number of the volume a path is on, without opening the file.
+static std::optional<int32_t> volumeSerialNumberForPath(StringImpl* path)
+{
+    auto widePath = wideCharacters(path);
+    // The volume's path is never longer than the path itself, except that it gets a trailing backslash.
+    Vector<wchar_t> volumePath(std::max<size_t>(widePath.size() + 1, MAX_PATH));
+    if (!::GetVolumePathNameW(widePath.span().data(), volumePath.mutableSpan().data(), volumePath.size()))
+        return std::nullopt;
+
+    DWORD serialNumber = 0;
+    if (!::GetVolumeInformationW(volumePath.span().data(), nullptr, 0, &serialNumber, nullptr, nullptr, nullptr, 0))
+        return std::nullopt;
+
+    return serialNumber;
+}
+
 std::optional<int32_t> getFileDeviceId(StringImpl* fsFile)
 {
     auto handle = openFile(fsFile, FileOpenMode::Read);
-    if (!handle)
+    if (!handle) {
+        // Glass (web process sandbox S4): a web process with a restricted token can't open the user's files, but
+        // SecurityOrigin::canDisplay() still has to tell whether two of them are on the same volume.
+        if (::GetLastError() == ERROR_ACCESS_DENIED)
+            return volumeSerialNumberForPath(fsFile);
         return std::nullopt;
+    }
 
     BY_HANDLE_FILE_INFORMATION fileInformation = { };
     if (!::GetFileInformationByHandle(handle.platformHandle(), &fileInformation))
