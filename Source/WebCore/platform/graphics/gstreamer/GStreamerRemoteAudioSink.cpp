@@ -37,6 +37,7 @@
 #include <wtf/MainThread.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/Threading.h>
+#include <wtf/Vector.h>
 #include <wtf/glib/WTFGType.h>
 
 using namespace WebCore;
@@ -190,6 +191,64 @@ static bool isAheadOfWriter(GlassRemoteAudioRingBufferPrivate& priv, GstAudioRin
     return (segment + 1) * ringBuffer->samples_per_seg > priv.committedFrames.load(std::memory_order_acquire);
 }
 
+// Sound that waits in the ring buffer without ever being needed is only delay. It builds up while the device is still
+// opening, while the GPU process restarts and when the page stalls, and since the writer keeps the ring buffer full from
+// then on, it never goes away by itself. So look at the fewest frames that were left over webAudioSurplusCheckDuration:
+// whatever is above webAudioReserve wasn't needed to ride out a late page, and is skipped.
+static constexpr Seconds webAudioReserve = 20_ms;
+static constexpr Seconds webAudioSurplusCheckDuration = 5_s;
+static constexpr size_t webAudioCrossFadeFrames = 128;
+
+class WebAudioSurplus {
+public:
+    WebAudioSurplus(uint32_t sampleRate, uint32_t segmentFrames)
+        : m_segmentFrames(segmentFrames)
+        , m_reserveFrames(webAudioReserve.seconds() * sampleRate)
+        , m_checkFrames(webAudioSurplusCheckDuration.seconds() * sampleRate)
+    {
+    }
+
+    void ranDry() { m_fewestFramesLeft = 0; }
+
+    // To call after each segment read, with what is left behind it. Returns how many whole segments to skip now.
+    unsigned segmentsToSkip(uint64_t framesLeft)
+    {
+        m_fewestFramesLeft = std::min(m_fewestFramesLeft, framesLeft);
+        m_framesSinceCheck += m_segmentFrames;
+        if (m_framesSinceCheck < m_checkFrames)
+            return 0;
+        m_framesSinceCheck = 0;
+        auto fewest = std::exchange(m_fewestFramesLeft, std::numeric_limits<uint64_t>::max());
+        return fewest > m_reserveFrames ? (fewest - m_reserveFrames) / m_segmentFrames : 0;
+    }
+
+private:
+    const uint64_t m_segmentFrames;
+    const uint64_t m_reserveFrames;
+    const uint64_t m_checkFrames;
+    uint64_t m_framesSinceCheck { 0 };
+    uint64_t m_fewestFramesLeft { std::numeric_limits<uint64_t>::max() };
+};
+
+// What was written to the ring buffer and not read yet. Web Audio only.
+static uint64_t framesLeftToRead(GlassRemoteAudioRingBufferPrivate& priv, GstAudioRingBuffer* ringBuffer)
+{
+    uint64_t read = (gst_audio_ring_buffer_get_segdone(ringBuffer) - gst_audio_ring_buffer_get_segbase(ringBuffer)) * ringBuffer->samples_per_seg;
+    uint64_t committed = priv.committedFrames.load(std::memory_order_acquire);
+    return committed - std::min(committed, read);
+}
+
+// Fades from the sound that was due into the sound after a skip, so that it doesn't click.
+static void crossFade(std::span<const float> due, std::span<float> output, unsigned channels)
+{
+    size_t frames = std::min({ due.size(), output.size(), webAudioCrossFadeFrames * channels }) / channels;
+    for (size_t frame = 0; frame < frames; ++frame) {
+        float progress = static_cast<float>(frame + 1) / (frames + 1);
+        for (size_t i = frame * channels; i < (frame + 1) * channels; ++i)
+            output[i] = due[i] + (output[i] - due[i]) * progress;
+    }
+}
+
 // The device thread of this ring buffer. While started, keeps the shared slots full; the GPU process signals the
 // stream's wake-up each time it takes one.
 static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
@@ -198,6 +257,9 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
     auto* ringBuffer = GST_AUDIO_RING_BUFFER_CAST(self);
     auto& header = ringHeader(priv);
     auto slotDuration = Seconds(static_cast<double>(priv.parameters.slotFrames) / priv.parameters.sampleRate);
+    WebAudioSurplus surplus { priv.parameters.sampleRate, priv.parameters.slotFrames };
+    unsigned segmentsToSkip = 0;
+    Vector<float> soundBeforeSkip;
 
     while (true) {
         {
@@ -236,6 +298,7 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
         while (written - std::min(written, header.consumed.load(std::memory_order_acquire)) < priv.parameters.slotCount && isRunning()) {
             if (isAheadOfWriter(priv, ringBuffer)) {
                 isWaitingForWriter = true;
+                surplus.ranDry();
                 break;
             }
             gint segment;
@@ -243,16 +306,34 @@ static void ringBufferThread(GlassRemoteAudioRingBuffer* self)
             gint length;
             if (!gst_audio_ring_buffer_prepare_read(ringBuffer, &segment, &data, &length))
                 break;
+            // A flush may have emptied the ring buffer since the surplus was found: look again before skipping it.
+            auto skip = std::exchange(segmentsToSkip, 0);
+            bool isSkipping = skip && framesLeftToRead(priv, ringBuffer) >= static_cast<uint64_t>(skip + 1) * priv.parameters.slotFrames;
+            if (isSkipping) {
+                GST_DEBUG_OBJECT(self, "Skipping %u segments that only added delay", skip);
+                auto due = unsafeMakeSpan(reinterpret_cast<const float*>(data), std::max(length, 0) / sizeof(float));
+                soundBeforeSkip = Vector<float>(due.first(std::min<size_t>(due.size(), webAudioCrossFadeFrames * priv.parameters.channels)));
+                for (unsigned i = 0; i < skip; ++i) {
+                    gst_audio_ring_buffer_clear(ringBuffer, segment + i);
+                    gst_audio_ring_buffer_advance(ringBuffer, 1);
+                }
+                if (!gst_audio_ring_buffer_prepare_read(ringBuffer, &segment, &data, &length))
+                    break;
+            }
             auto slot = ringSlot(priv, written);
             auto bytes = std::min<size_t>(std::max(length, 0), slot.size());
             memcpySpan(slot.first(bytes), unsafeMakeSpan(data, bytes));
             if (bytes < slot.size())
                 zeroSpan(slot.subspan(bytes));
+            if (isSkipping)
+                crossFade(soundBeforeSkip.span(), unsafeMakeSpan(reinterpret_cast<float*>(slot.data()), slot.size() / sizeof(float)), priv.parameters.channels);
             gst_audio_ring_buffer_clear(ringBuffer, segment);
             gst_audio_ring_buffer_advance(ringBuffer, 1);
             ++written;
             priv.written.store(written, std::memory_order_relaxed);
             header.written.store(written, std::memory_order_release);
+            if (priv.waitsForWriter)
+                segmentsToSkip = surplus.segmentsToSkip(framesLeftToRead(priv, ringBuffer));
         }
         // Wakes when the GPU process takes a slot; the timeout covers a lost wake-up and a stop. New sound from the
         // writer doesn't wake it, so look again soon when that is what's missing.
@@ -295,9 +376,12 @@ static gboolean ringBufferAcquire(GstAudioRingBuffer* ringBuffer, GstAudioRingBu
     // that delay: Web Audio asks for 50 ms, less than its slots plus the GPU process's queue, and its sound was
     // all dropped. A longer ring doesn't add latency then: the sink still writes at clock + delay.
     auto neededSegments = static_cast<gint>(parameters.delaySlots() + 2);
-    // Calls play without a clock (sync=false): new sound is appended to what waits, so a backlog stays. This limits it.
-    if (parameters.isLowLatency() || spec->segtotal < neededSegments)
+    if (spec->segtotal < neededSegments)
         spec->segtotal = neededSegments;
+    // Calls play without a clock (sync=false): new sound is appended to what waits, so a backlog stays. This limits it,
+    // and leaves room for sound that arrives in bursts.
+    if (parameters.role == "call"_s)
+        spec->segtotal = static_cast<gint>(parameters.slotCount + 7);
     // What a live pipeline (Web Audio, calls) waits before playing: that delay and one segment to be in time. Left
     // unset, it is the whole ring buffer.
     spec->seglatency = static_cast<gint>(parameters.delaySlots() + 1);

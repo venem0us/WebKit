@@ -74,7 +74,8 @@ struct RemoteAudioOutputParameters {
     bool isLowLatency() const { return role == "webaudio"_s || role == "call"_s; }
     // How far ahead of what is heard the GPU process may hold sound (in its own pipeline and device buffer), in
     // slots. It feeds no further, so the delay the web side reports stays small and its ring buffer can cover it.
-    uint32_t gpuQueueSlots() const { return isLowLatency() ? 5 : 6; }
+    // With every core kept busy, three 10 ms slots played as cleanly as five.
+    uint32_t gpuQueueSlots() const { return isLowLatency() ? 3 : 6; }
     // The most that can wait between the web side's ring buffer and the speakers, in slots.
     uint32_t delaySlots() const { return slotCount + gpuQueueSlots(); }
 
